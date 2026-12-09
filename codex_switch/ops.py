@@ -35,7 +35,8 @@ METHODS = [
                 {"id": "model_catalog_json", "label": "Model catalog file", "type": "text", "optional": True,
                  "advanced": True}]},
 ]
-CAPABILITIES = ["groups", "login", "add", "renew", "usage", "auto", "five-hour", "order", "rename", "refresh"]
+CAPABILITIES = ["groups", "copies", "login", "add", "renew", "usage", "auto", "five-hour", "order", "rename",
+                "refresh"]
 REFRESH_AFTER = 7 * 86400
 _KEY = re.compile(r"^[\x21-\x7e]{8,1024}$")
 _MODEL = re.compile(r"^[\x21-\x7e]{1,200}$")

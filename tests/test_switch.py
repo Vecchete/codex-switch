@@ -304,6 +304,7 @@ class Copies(Rig):
                          "--field", f"base_url={self.vendor.url}", stdin=team(which) + "\n", status=status)
 
     def test_the_same_key_is_kept_once_in_each_group(self):
+        self.assertIn("copies", self.call("protocol")["capabilities"], "a program learns it may add a copy")
         own = self.add_key("own", "llm")["account"]
         proxy = self.add_key("proxy", "llm-proxy")["account"]
         self.assertNotEqual(own, proxy)

@@ -138,7 +138,8 @@ account keeps is kept as a new account of the active group.
 A key may be kept in several groups, once in each, as a gateway's key in a locked list and in a person's own.
 Each copy is an account of its own, with its own id, place in the order and limits, and `delete` forgets one copy
 alone. A sign-in is kept once, since its tokens change at each renewal. The credential in the AI tool's files
-belongs to the copy of the active group. `group move ID G` refuses `exists` when G keeps that key already.
+belongs to the copy of the active group. `group move ID G` refuses `exists` when G keeps that key already. A switch
+that keeps a key in several groups says `copies` among its `capabilities`.
 
 ## What codex-switch owns
 
