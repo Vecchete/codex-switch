@@ -559,27 +559,58 @@ class Renewal(Rig):
         self.assertEqual(self.kept("ana")["auth"]["tokens"]["refresh_token"], "refresh-ana-2")
         self.assertEqual(self.live()["tokens"]["account_id"], "acct-bob", "the login in use stays")
 
-    def test_the_login_in_use_is_left_to_a_running_codex(self):
-        self.set_live(chatgpt("ana@example.com", expires_in=-60))
-        self.call("list")
-        self.vendor.renewals["refresh-ana-1"] = chatgpt("ana@example.com", generation=2)["tokens"]
+    def codex_runs(self) -> None:
         session = subprocess.Popen(["codex", "60"], executable="/bin/sleep")
         self.addCleanup(session.wait)
         self.addCleanup(session.kill)
-        listed = self.accounts("--refresh")
-        self.assertIn("Codex renews it", listed["ana"]["reading"]["error"])
-        self.assertEqual(self.live()["tokens"]["refresh_token"], "refresh-ana-1")
-        self.assertNotIn("POST", [request[0] for request in self.vendor.requests])
 
-    def test_the_login_in_use_is_codexs_to_renew_even_with_no_codex_seen(self):
+    def test_the_login_in_use_is_left_to_a_running_codex_and_is_no_error(self):
         self.set_live(chatgpt("ana@example.com", expires_in=-60, last_refresh="2026-11-01T00:00:00Z"))
         self.call("list")
         self.vendor.renewals["refresh-ana-1"] = chatgpt("ana@example.com", generation=2)["tokens"]
+        self.codex_runs()
         listed = self.accounts("--refresh")
-        self.assertIn("Codex renews it", listed["ana"]["reading"]["error"])
-        self.assertFalse(self.call("refresh")["changed"])
+        self.assertEqual((listed["ana"]["reading"]["error"], listed["ana"]["words"]), (None, None))
+        self.assertFalse(self.call("refresh", env={"CODEX_SWITCH_NOW": str(time.time() + 60)})["changed"])
         self.assertEqual(self.live()["tokens"]["refresh_token"], "refresh-ana-1")
+        self.assertNotIn("POST", [request[0] for request in self.vendor.requests], "one refresh token, one renewal")
+
+    def test_the_login_in_use_is_renewed_while_no_codex_runs(self):
+        self.set_live(chatgpt("ana@example.com", expires_in=-60))
+        self.call("list")
+        self.vendor.renewals["refresh-ana-1"] = chatgpt("ana@example.com", generation=2)["tokens"]
+        self.vendor.windows("access-ana-2", 5, 5)
+        listed = self.accounts("--refresh")
+        self.assertEqual((listed["ana"]["limits"][0]["used"], listed["ana"]["reading"]["error"]), (5, None))
+        self.assertEqual(self.live()["tokens"]["refresh_token"], "refresh-ana-2", "Codex finds the new tokens")
+        self.assertEqual(self.kept("ana")["auth"], self.live())
+        self.assertEqual(len([request for request in self.vendor.requests if request[0] == "POST"]), 1)
+
+    def test_a_refused_renewal_of_the_login_in_use_asks_for_a_sign_in(self):
+        self.set_live(chatgpt("ana@example.com", expires_in=-60))
+        self.call("list")
+        listed = self.accounts("--refresh")
+        self.assertEqual(listed["ana"]["state"], "signed-out")
+        self.assertEqual(self.live()["tokens"]["refresh_token"], "refresh-ana-1", "auth.json stays as it was")
+        self.assertEqual(self.accounts()["ana"]["state"], "signed-out", "until a new sign-in")
+
+    def test_codex_writing_its_login_holds_the_renewal(self):
+        self.set_live(chatgpt("ana@example.com", expires_in=-60))
+        self.call("list")
+        self.vendor.renewals["refresh-ana-1"] = chatgpt("ana@example.com", generation=2)["tokens"]
+        (self.codex_home / "auth.json.lock").touch()
+        self.hold(self.codex_home / "auth.json.lock")
+        listed = self.accounts("--refresh")
+        self.assertIsNone(listed["ana"]["reading"]["error"])
         self.assertNotIn("POST", [request[0] for request in self.vendor.requests])
+
+    def test_refresh_renews_the_login_in_use_older_than_a_week_while_no_codex_runs(self):
+        self.set_live(chatgpt("ana@example.com", last_refresh="2026-11-01T00:00:00Z"))
+        self.call("list")
+        self.vendor.renewals["refresh-ana-1"] = chatgpt("ana@example.com", generation=2)["tokens"]
+        answer = self.call("refresh", env={"CODEX_SWITCH_NOW": str(time.mktime((2026, 12, 9, 0, 0, 0, 0, 0, 0)))})
+        self.assertIn("ana", answer["message"])
+        self.assertEqual(self.live()["tokens"]["refresh_token"], "refresh-ana-2")
 
     def test_a_refused_renewal_marks_the_account_signed_out(self):
         self.set_live(chatgpt("ana@example.com", expires_in=-60))

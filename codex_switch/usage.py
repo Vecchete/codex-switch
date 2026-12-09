@@ -1,10 +1,13 @@
 """What each account has left, read from where Codex's own /status reads it, no more often than allowed.
 
 A ChatGPT sign-in: GET https://chatgpt.com/backend-api/wham/usage with that account's own access token, its 5-hour
-and weekly windows and the limits of single models. An access token that ran out is renewed first for an account
-not in use, whose copy codex-switch alone holds. The login in use is Codex's to renew: two renewals with one refresh
-token sign the account out, and a Codex of another user on a shared folder is a Codex codex-switch cannot see. A gateway key: its budget from the gateway's /key/info (LiteLLM's). An OpenAI API key: nothing gives out
-its credit.
+and weekly windows and the limits of single models. An access token that ran out is renewed first. An account not in
+use has its copy in codex-switch alone. The login in use is renewed while no Codex session runs, under Codex's own
+locks and only while auth.json still holds the tokens the renewal starts from: a Codex that starts or wakes later
+reads auth.json again before it renews its own (the guarded reload of codex-rs/login/src/auth/manager.rs), so two
+renewals never spend one refresh token. While a Codex session runs, it renews the login at its next request, and the
+last reading stays without an error. A gateway key: its budget from the gateway's /key/info (LiteLLM's). An OpenAI
+API key: nothing gives out its credit.
 """
 
 from __future__ import annotations
@@ -122,15 +125,20 @@ def _request(url: str, *, headers: dict[str, str], body: Any = None, timeout: fl
         return json.loads(response.read(1_000_000) or b"null")
 
 
+class CodexRenews(LookupError):
+    """The login in use is a running Codex's to renew, at its next request: not an error, the last reading stays."""
+
+
 def token_expired(auth: dict[str, Any], margin: float = RENEW_BEFORE) -> bool:
     tokens = auth.get("tokens") if isinstance(auth.get("tokens"), dict) else {}
     expires = epoch(jwt_claims(tokens.get("access_token")).get("exp"))
     return expires is not None and expires <= now() + margin
 
 
-def renew(store: Store, account: dict[str, Any], *, timeout: float = 20.0) -> dict[str, Any]:
-    """Renews the access token of *account* with its refresh token, as Codex does, and keeps the new tokens."""
-    auth = account.get("auth") if isinstance(account.get("auth"), dict) else {}
+def renewed(store: Store, account: dict[str, Any], *, timeout: float = 20.0) -> dict[str, Any]:
+    """The login of *account* with new tokens from its refresh token, as Codex renews them: a new copy, nothing kept
+    yet. A refusal marks the account signed out."""
+    auth = json.loads(json.dumps(account.get("auth") if isinstance(account.get("auth"), dict) else {}))
     tokens = auth.get("tokens") if isinstance(auth.get("tokens"), dict) else {}
     refresh = tokens.get("refresh_token")
     if not refresh:
@@ -153,23 +161,49 @@ def renew(store: Store, account: dict[str, Any], *, timeout: float = 20.0) -> di
             tokens[key] = answer[key]
     auth["tokens"] = tokens
     auth["last_refresh"] = datetime.fromtimestamp(now(), timezone.utc).isoformat().replace("+00:00", "Z")
+    return auth
+
+
+def _keep(store: Store, account: dict[str, Any], auth: dict[str, Any]) -> dict[str, Any]:
     account["auth"] = auth
     account.pop("signed_out", None)
     store.save(account)
     return account
 
 
+def renew(store: Store, account: dict[str, Any], *, timeout: float = 20.0) -> dict[str, Any]:
+    """Renews the access token of *account* with its refresh token, as Codex does, and keeps the new tokens."""
+    return _keep(store, account, renewed(store, account, timeout=timeout))
+
+
+def renew_live(store: Store, account: dict[str, Any], *, timeout: float = 20.0) -> dict[str, Any]:
+    """Renews the login in use, under Codex's locks and only while auth.json still holds it: a login Codex renewed or
+    replaced meanwhile is Codex's, and live.sync() takes it at the next command. auth.json is written before the
+    account's copy, so a sync never puts the spent tokens back."""
+    from . import live
+
+    try:
+        with files.CodexLocks():
+            if live.read() != account.get("auth"):
+                raise CodexRenews("Codex changed its login meanwhile")
+            if not os.access(files.real_path(files.auth_path()).parent, os.W_OK):
+                raise CodexRenews("Codex's login cannot be written here")
+            auth = renewed(store, account, timeout=timeout)
+            live.write_auth(auth, locked=True)
+    except Refused as refused:
+        if refused.code != "busy":
+            raise
+        raise CodexRenews("Codex is writing its login") from None
+    return _keep(store, account, auth)
+
+
 def read_login(store: Store, account: dict[str, Any], *, active: bool, codex_running: bool,
                timeout: float) -> list[dict[str, Any]]:
     auth = account.get("auth") if isinstance(account.get("auth"), dict) else {}
     if token_expired(auth):
-        if active:
-            raise LookupError("its access token ran out: Codex renews it at its next request")
-        account = renew(store, account, timeout=timeout)
-        if active:
-            from . import live
-
-            live.write_auth(account["auth"])
+        if active and codex_running:
+            raise CodexRenews("a running Codex renews it at its next request")
+        account = renew_live(store, account, timeout=timeout) if active else renew(store, account, timeout=timeout)
         auth = account["auth"]
     tokens = auth.get("tokens") if isinstance(auth.get("tokens"), dict) else {}
     headers = {"Authorization": f"Bearer {tokens.get('access_token')}", "originator": "codex_cli_rs"}
@@ -237,6 +271,8 @@ def current(store: Store, account: dict[str, Any], *, refresh: bool, active: boo
             else:
                 reading.update(budget=read_budget(account, timeout=timeout), windows=[], source="the gateway")
             reading.update(at=now(), error=None, next=now() + every)
+        except CodexRenews:
+            reading.update(error=None, next=now() + every)
         except Exception as error:  # noqa: BLE001 - a failed reading keeps the last one
             words, wait = _words(error)
             reading.update(error=words, next=now() + wait)

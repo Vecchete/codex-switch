@@ -57,8 +57,9 @@ codex-switch keeps every account signed in and swaps only the login.
   says so.
 - Rotation, once you turn it on: when the account in use has no room left, Codex moves to the next account with
   room, in the order you set. The 5-hour limit counts, unless you say otherwise.
-- The sign-ins that wait are renewed in the background before they grow too old. The login in use is Codex's
-  to renew, as it does when it runs.
+- Sign-ins are renewed in the background before they grow too old. The login in use too, while no Codex session
+  runs: a session that runs renews it at its next request, as Codex does, and a Codex that starts later reads the
+  renewed tokens.
 - Groups, for keys that belong together, and a JSON interface for programs that drive it.
 - No key or token is ever printed or put on a command line.
 

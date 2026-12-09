@@ -317,8 +317,12 @@ def put(store: Store, account: dict[str, Any], state: dict[str, Any] | None = No
         _remember(store, state, after)
 
 
-def write_auth(auth: dict[str, Any]) -> None:
-    """auth.json alone, under Codex's locks: newer tokens of the account in use."""
+def write_auth(auth: dict[str, Any], *, locked: bool = False) -> None:
+    """auth.json alone, newer tokens of the account in use: under Codex's locks, which the caller holds when
+    *locked*."""
+    if locked:
+        _write(files.auth_path(), _encode(auth))
+        return
     with files.CodexLocks():
         _write(files.auth_path(), _encode(auth))
 

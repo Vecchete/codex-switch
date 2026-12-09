@@ -530,19 +530,22 @@ def watch(store: Store) -> dict[str, Any]:
 
 
 def refresh(store: Store) -> dict[str, Any]:
-    """Renews the sign-ins that wait, last renewed more than a week ago, so a refresh token that waits is never too
-    old. The login in use is Codex's to renew, as it does when it runs."""
+    """Renews the sign-ins last renewed more than a week ago, so a refresh token is never too old. The login in use
+    too while no Codex session runs; a session that runs renews it at its next request."""
     notes = live.sync(store)
     active = live_id(store)
+    running = bool(daemon.running_sessions())
     renewed = []
     for account in store.accounts():
-        if account.get("kind") != "login" or account.get("signed_out") or account["id"] == active:
+        if account.get("kind") != "login" or account.get("signed_out") or (account["id"] == active and running):
             continue
         last = usage.epoch((account.get("auth") or {}).get("last_refresh")) or 0
         if now() - last < REFRESH_AFTER:
             continue
         try:
-            account = usage.renew(store, account)
+            account = usage.renew_live(store, account) if account["id"] == active else usage.renew(store, account)
+        except usage.CodexRenews:
+            continue
         except Refused as refused:
             notes.append(refused.message)
             continue
