@@ -3,7 +3,8 @@
 ~/.codex-accounts/ (CODEX_SWITCH_HOME), folder 0700, files 0600:
     accounts/<id>.json   an account: its name, group, kind and the content of its auth.json
     state.json           the groups: the active one, and in each the account in use, the one a switch by hand
-                         holds, rotation on or off, the 5-hour limit counted or not, the order
+                         holds, rotation on or off, the 5-hour limit counted or not, the order; and, while a
+                         gateway key that carries a model is in use, what config.toml held before it
     .usage/<id>.json     the last reading of an account's limits
     .lock                the lock every command takes
 """
@@ -112,11 +113,18 @@ class Store:
             raise Refused("usage", f"Several accounts are named {wanted}: use its id.")
         raise Refused("not-found", f"No account named {wanted}.")
 
-    def find_by_key(self, key: str) -> dict[str, Any] | None:
-        for account in self.accounts():
+    def find_by_key(self, key: str, group: str | None = None) -> dict[str, Any] | None:
+        """The account that keeps the credential *key*, of *group* or of any group."""
+        for account in self.accounts(group):
             if account.get("key") == key:
                 return account
         return None
+
+    def kept_already(self, key: str, group: str) -> dict[str, Any] | None:
+        """The account a new one with the credential *key* in *group* would repeat. A key is kept once in each
+        group, so that a gateway's key can be in two lists. A sign-in is kept once: its tokens change at each
+        renewal, and a second copy would hold old ones."""
+        return self.find_by_key(key, None if key.startswith("login:") else group)
 
     def check_name(self, name: str, *, exclude: str | None = None) -> None:
         if not _NAME.match(name) or name.lower() in RESERVED:
@@ -136,7 +144,7 @@ class Store:
         return name
 
     def add(self, account: dict[str, Any]) -> dict[str, Any]:
-        existing = self.find_by_key(account["key"])
+        existing = self.kept_already(account["key"], account.get("group") or DEFAULT_GROUP)
         if existing is not None:
             raise Refused("exists", f"That credential is kept already, as {existing['name']}.", account=existing["id"])
         self.check_name(account["name"])

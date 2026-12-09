@@ -36,7 +36,7 @@ of this family, each for its own AI tool, so a program can show and switch the a
 | `usage` | the call itself is wrong |
 | `busy` | a lock is held |
 | `not-found` | no such account, group, method or sign-in |
-| `exists` | that name, or that same credential, is kept already; `error.account` names the account that keeps it |
+| `exists` | that name is kept already, or that credential: a sign-in in any group, a key in that group. `error.account` names the account that keeps it |
 | `invalid` | a secret or a field does not look right |
 | `refused` | the vendor or the gateway refused it |
 | `not-installed` | the AI tool is not installed |
@@ -78,7 +78,9 @@ the active group.
 does. `kinds[]` are `{"id", "label"}`. `methods[]` are `{"id", "kind", "label", "hint", "flow", "groups",
 "fields"}`: `flow` is `secret` (`add` with stdin), `device` (`login`, a code to enter on the vendor's page) or
 `code` (`login`, a link to open, then a code to paste with `login input`); `groups` are those the method may add
-to; `fields[]` are what `add` asks, `secret` on stdin and the others as `--field id=value`.
+to; `fields[]` are what `add` asks, `secret` on stdin and the others as `--field id=value`. A field marked
+`optional` may be left out, and one marked `advanced` is a setting a program gives with the key (the model a
+gateway serves, say), which a form for a person may leave out.
 
 ## `list`
 
@@ -133,12 +135,20 @@ rotation is on there, else the account it used last, else its first. An empty gr
 `use` of an account of another group makes that group active. A credential found in the AI tool's files that no
 account keeps is kept as a new account of the active group.
 
+A key may be kept in several groups, once in each, as a gateway's key in a locked list and in a person's own.
+Each copy is an account of its own, with its own id, place in the order and limits, and `delete` forgets one copy
+alone. A sign-in is kept once, since its tokens change at each renewal. The credential in the AI tool's files
+belongs to the copy of the active group. `group move ID G` refuses `exists` when G keeps that key already.
+
 ## What codex-switch owns
 
 | Group | It writes | It leaves alone |
 |---|---|---|
 | any | `auth.json` | everything else |
 | a gateway key with a provider entry | that entry's `experimental_bearer_token` line | the entry's other lines, `model_provider`, the model names |
+| a gateway key added with `model` (and `provider`) | also the top-level `model_provider`, `model`, `model_reasoning_effort`, `plan_mode_reasoning_effort` and `model_catalog_json` it was given, while it is in use | their values before, which come back when an account that carries none takes its place |
+
+A model or an effort picked while such a key is in use, as Codex's `/model` writes them, stays with the key.
 
 ## Versioning
 

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import stat
 import subprocess
 import time
@@ -22,6 +23,17 @@ wire_api = "responses"
 
 [mcp_servers.docs]
 command = "docs-server"
+"""
+
+
+CARRIED_CONFIG = """model = "gpt-5.5"
+model_reasoning_effort = "high"
+
+[model_providers.llm]
+name = "LLM gateway"
+base_url = "{0}/v1"
+experimental_bearer_token = "{1}"
+wire_api = "responses"
 """
 
 
@@ -278,6 +290,168 @@ class Groups(Rig):
     def test_a_switch_to_an_account_of_another_group_moves_the_group(self):
         answer = self.call("use", "proxy-a")
         self.assertIn("proxy is the active group", " ".join(answer["notes"]))
+
+
+class Copies(Rig):
+    """A key may be kept once in each group, as a gateway's key in a locked list and in the person's own."""
+
+    def setUp(self):
+        super().setUp()
+        self.vendor.budgets[team("p")] = {"spend": 1.0, "max_budget": None}
+
+    def add_key(self, group: str, name: str, which: str = "p", status: int = 0) -> dict:
+        return self.call("add", "--method", "gateway-key", "--name", name, "--group", group,
+                         "--field", f"base_url={self.vendor.url}", stdin=team(which) + "\n", status=status)
+
+    def test_the_same_key_is_kept_once_in_each_group(self):
+        own = self.add_key("own", "llm")["account"]
+        proxy = self.add_key("proxy", "llm-proxy")["account"]
+        self.assertNotEqual(own, proxy)
+        again = self.add_key("proxy", "llm-proxy-2", status=1)
+        self.assertEqual((again["error"]["code"], again["error"]["account"]), ("exists", proxy))
+        self.assertEqual(sorted(self.accounts()), ["llm", "llm-proxy"])
+
+    def test_a_sign_in_is_kept_once(self):
+        self.set_live(chatgpt("ana@example.com"))
+        ana = self.call("list")["accounts"][0]["id"]
+        answer = self.call("add", "--method", "auth-json", "--group", "proxy",
+                           stdin=json.dumps(chatgpt("ana@example.com", generation=2)) + "\n", status=1)
+        self.assertEqual((answer["error"]["code"], answer["error"]["account"]), ("exists", ana))
+
+    def test_the_key_in_use_is_the_copy_of_the_active_group(self):
+        proxy = self.add_key("proxy", "llm-proxy")["account"]
+        own = self.add_key("own", "llm")["account"]
+        self.call("use", "llm")
+        listed = self.call("list")
+        self.assertEqual((listed["group"], listed["active"]), ("own", own))
+        self.call("group", "use", "proxy")
+        listed = self.call("list")
+        self.assertEqual((listed["group"], listed["active"]), ("proxy", proxy))
+        self.call("group", "use", "own")
+        self.assertEqual(self.call("list")["active"], own)
+
+    def test_a_copy_is_never_moved_onto_another(self):
+        own = self.add_key("own", "llm")["account"]
+        proxy = self.add_key("proxy", "llm-proxy")["account"]
+        answer = self.call("group", "move", own, "proxy", status=1)
+        self.assertEqual((answer["error"]["code"], answer["error"]["account"]), ("exists", proxy))
+
+    def test_forgetting_one_copy_keeps_the_other(self):
+        self.add_key("own", "llm")
+        self.add_key("proxy", "llm-proxy")
+        self.call("use", "llm")
+        self.call("delete", "llm-proxy")
+        self.assertEqual(sorted(self.accounts()), ["llm"])
+        self.assertEqual(self.live(), api_key(team("p")))
+
+    def test_a_new_key_is_refused_only_in_a_group_that_keeps_it(self):
+        self.add_key("own", "llm")
+        self.add_key("proxy", "llm-proxy")
+        other = self.add_key("own", "other", which="q")["account"]
+        answer = self.call("renew", "llm", stdin=team("q") + "\n", status=1)
+        self.assertEqual((answer["error"]["code"], answer["error"]["account"]), ("exists", other))
+        self.call("renew", "llm-proxy", stdin=team("q") + "\n")
+        self.assertEqual(self.kept("llm-proxy")["key"], self.kept("other")["key"])
+
+
+class Carried(Rig):
+    """A gateway key may carry Codex's choice of provider and model, so that a switch to it is complete."""
+
+    def setUp(self):
+        super().setUp()
+        self.config = self.codex_home / "config.toml"
+        self.original = CARRIED_CONFIG.format(self.vendor.url, team("p"))
+        self.config.write_text(self.original)
+        self.catalog = self.base / "catalog.json"
+        self.catalog.write_text('{"models": []}')
+        self.vendor.budgets[team("p")] = {"spend": 1.0, "max_budget": None}
+        self.set_live(chatgpt("ana@example.com"))
+        self.call("list")
+
+    def add_key(self, *extra: str, group: str = "own", name: str = "llm", carry: bool = True,
+                status: int = 0) -> dict:
+        fields = ["--field", f"base_url={self.vendor.url}/v1", "--field", "provider=llm"]
+        if carry:
+            fields += ["--field", "model=gateway-model", "--field", "model_reasoning_effort=medium",
+                       "--field", "plan_mode_reasoning_effort=medium", "--field", f"model_catalog_json={self.catalog}"]
+        return self.call("add", "--method", "gateway-key", "--name", name, "--group", group, *fields, *extra,
+                         stdin=team("p") + "\n", status=status)
+
+    def top(self) -> dict[str, str]:
+        """The top-level keys of config.toml, before its first section."""
+        return dict(re.findall(r'^(\w+) = "([^"]*)"$', self.config.read_text().split("\n[", 1)[0], re.M))
+
+    def carried(self) -> dict[str, str]:
+        return {"model_provider": "llm", "model": "gateway-model", "model_reasoning_effort": "medium",
+                "plan_mode_reasoning_effort": "medium", "model_catalog_json": str(self.catalog)}
+
+    def test_a_switch_to_the_key_brings_its_provider_and_model_and_takes_them_back(self):
+        self.add_key("--switch")
+        self.assertEqual(self.top(), self.carried())
+        self.assertEqual(self.live(), api_key(team("p")))
+        self.call("use", "ana")
+        self.assertEqual(self.config.read_text(), self.original)
+        self.assertEqual(self.live()["tokens"]["account_id"], "acct-ana")
+
+    def test_rotation_reaches_the_key_whole(self):
+        self.add_key()
+        self.vendor.windows("access-ana-1", 10, 20)
+        self.call("auto", "on")
+        self.vendor.windows("access-ana-1", 100, 40)
+        self.assertTrue(self.call("watch", env=self.later())["changed"])
+        self.assertEqual(self.top(), self.carried())
+
+    def test_a_model_picked_on_the_key_stays_with_it(self):
+        self.add_key("--switch")
+        self.config.write_text(self.config.read_text().replace('"gateway-model"', '"gateway-other"'))
+        self.call("use", "ana")
+        self.assertEqual(self.top()["model"], "gpt-5.5")
+        self.call("use", "llm")
+        self.assertEqual(self.top()["model"], "gateway-other")
+
+    def test_from_key_to_key_the_values_before_stay(self):
+        self.add_key("--switch")
+        self.vendor.budgets[team("q")] = {"spend": 1.0, "max_budget": None}
+        self.call("add", "--method", "gateway-key", "--name", "llm-2", "--field", f"base_url={self.vendor.url}/v1",
+                  "--field", "provider=llm", "--field", "model=gateway-model-2", "--switch", stdin=team("q") + "\n")
+        self.assertEqual(self.top(), {"model": "gateway-model-2", "model_reasoning_effort": "high",
+                                      "model_provider": "llm"})
+        self.call("use", "ana")
+        self.assertEqual(self.config.read_text(), self.original.replace(team("p"), team("q")))
+
+    def test_a_model_picked_on_a_sign_in_comes_back_to_it(self):
+        self.config.write_text(self.original.replace('"gpt-5.5"', '"gpt-5.5-mini"'))
+        self.add_key("--switch")
+        self.call("use", "ana")
+        self.assertEqual(self.top(), {"model": "gpt-5.5-mini", "model_reasoning_effort": "high"})
+
+    def test_the_copy_of_another_group_takes_nothing_along(self):
+        self.add_key("--switch")
+        self.add_key(group="proxy", name="llm-proxy", carry=False)
+        self.call("group", "use", "proxy")
+        self.assertEqual(self.config.read_text(), self.original)
+        self.assertEqual(self.live(), api_key(team("p")))
+        self.call("group", "use", "own")
+        self.assertEqual(self.top(), self.carried())
+
+    def test_a_model_needs_the_provider_entry_that_serves_it(self):
+        answer = self.call("add", "--method", "gateway-key", "--field", f"base_url={self.vendor.url}/v1",
+                           "--field", "model=gateway-model", stdin=team("p") + "\n", status=1)
+        self.assertEqual(answer["error"]["code"], "invalid")
+        self.assertEqual(self.config.read_text(), self.original)
+
+    def test_a_catalog_that_is_no_file_is_refused(self):
+        self.catalog.unlink()
+        self.assertEqual(self.add_key(status=1)["error"]["code"], "not-found")
+
+    def test_the_model_shows_and_programs_learn_the_fields(self):
+        self.add_key()
+        facts = {fact["label"]: fact.get("value") for fact in self.accounts()["llm"]["facts"]}
+        self.assertEqual(facts["Model"], "gateway-model")
+        method = next(found for found in self.call("protocol")["methods"] if found["id"] == "gateway-key")
+        fields = {field["id"]: field for field in method["fields"]}
+        for key in ("model", "model_reasoning_effort", "plan_mode_reasoning_effort", "model_catalog_json"):
+            self.assertEqual((fields[key].get("optional"), fields[key].get("advanced")), (True, True), key)
 
 
 class Order(Rig):

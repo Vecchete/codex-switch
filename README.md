@@ -109,7 +109,7 @@ ChatGPT may ask you to allow device code sign-in for Codex in its security setti
 | `login [--name N] [--switch]` | sign in to ChatGPT with a device code, here |
 | `login --renew NAME` | sign in again to an account whose sign-in ended |
 | `add --method api-key [--name N]` | keep an OpenAI API key, read from standard input |
-| `add --method gateway-key --field base_url=URL [--field provider=ENTRY]` | keep a gateway key, see [Gateway keys](#gateway-keys) |
+| `add --method gateway-key --field base_url=URL [--field provider=ENTRY] [--field model=M]` | keep a gateway key, see [Gateway keys](#gateway-keys) |
 | `renew NAME` | give a key account its new key, from standard input |
 | `rename NAME NEW`, `delete NAME` | rename, or forget an account here; nothing is revoked |
 | `order NAME...`, `order --by-kind` | the order rotation follows: yours, or sign-ins, gateway keys, then API keys |
@@ -126,7 +126,8 @@ asks for it, and `printf '%s\n' "$KEY" | codex-switch add --method api-key --nam
 - `$CODEX_HOME/auth.json` (`~/.codex/auth.json`) holds the account's login. When it is a symbolic link, the link
   stays and the file it names is written, with its mode, owner and group.
 - For a gateway key with a provider entry, the `experimental_bearer_token` line of that entry in `config.toml`.
-  The entry's other lines, `model_provider` and the model names are yours: codex-switch never changes them.
+  The entry's other lines are yours. `model_provider` and the model names are yours too, unless the key carries
+  a model: see [Gateway keys](#gateway-keys).
 - Codex's background app server restarts, when it runs, to take the new login.
 
 Both files are written aside, then renamed in place, under Codex's own locks (`auth.lock` and `auth.json.lock`),
@@ -151,6 +152,12 @@ Keep each key with the entry it goes to: `--field provider=gateway`. A switch to
 `auth.json`. A key that such an entry already carries is recognised as a gateway key the first time
 codex-switch runs. `list` shows its budget when the gateway answers `/key/info`, as LiteLLM does.
 
+When your sign-ins and a gateway take turns, the gateway's key can carry what Codex needs to reach it:
+`--field model=M`, and if you like `--field model_reasoning_effort=E`, `--field plan_mode_reasoning_effort=E`
+and `--field model_catalog_json=FILE`. While it is in use, those settings and `model_provider` (its entry) are
+Codex's top-level settings. A switch to a sign-in puts back what they were before. A model you pick with `/model`
+meanwhile stays with the key.
+
 ## Groups
 
 Every account is in one group, `own` unless you say otherwise. One group is active: Codex uses an account of it,
@@ -158,6 +165,9 @@ and rotation moves only within it. `group use G` switches to group G, on its fir
 rotation is on there, on the account it used last otherwise. A group without an account is refused, so Codex is
 never left on an account of another group. `group move NAME G` moves an account; moving the one in use makes its
 new group the active one.
+
+A key can be in several groups, once in each: add it to each, and each copy has its own place in the order and its
+own limits. A ChatGPT sign-in is kept once, since its tokens change at each renewal.
 
 ## Rotation
 

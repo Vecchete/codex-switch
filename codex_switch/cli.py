@@ -26,7 +26,7 @@ Commands:
   login start [--name N] [--group G] [--switch] | --renew NAME
   login state|cancel FLOW         A sign-in under way, for programs
   add --method api-key|gateway-key [--name N] [--group G]
-      [--field base_url=URL] [--field provider=ENTRY] [--switch]
+      [--field base_url=URL] [--field provider=ENTRY] [--field model=M] [--switch]
                                   Keep a key, read from standard input
   renew NAME                      Give a key account its new key (standard input)
   delete NAME                     Forget an account here; nothing is revoked

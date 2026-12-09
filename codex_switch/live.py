@@ -6,8 +6,10 @@ a Codex that started before a switch may still write there. A login no account k
 the active group, so a sign-in made with `codex login` is never lost.
 
 A gateway key is an API key that a provider entry of config.toml carries too, as its `experimental_bearer_token`.
-codex-switch writes that one line of the entry and auth.json; the entry's other lines, `model_provider` and the
-model names belong to whoever wrote them.
+codex-switch writes that one line of the entry and auth.json; the entry's other lines belong to whoever wrote them.
+A gateway key added with a model carries Codex's choice of provider and model too: while it is in use, the
+top-level keys of CARRIED hold its values, and the values they held before come back when an account that carries
+none takes its place. Otherwise `model_provider` and the model names belong to whoever wrote them.
 """
 
 from __future__ import annotations
@@ -24,6 +26,12 @@ from .store import Store, now
 
 _SECTION = re.compile(r"^[ \t]*\[([^\]\n]+)\][ \t]*(?:#.*)?$", re.M)
 _PROVIDER = re.compile(r'^model_providers\.(?:"((?:[^"\\]|\\.)*)"|([A-Za-z0-9_-]+))$')
+#: The top-level keys of config.toml a gateway key may carry: Codex's provider and model while it is in use.
+CARRIED = ("model_provider", "model", "model_reasoning_effort", "plan_mode_reasoning_effort", "model_catalog_json")
+#: Those a person changes while it is in use, as Codex's /model does: they stay with the key.
+CHOSEN = ("model", "model_reasoning_effort", "plan_mode_reasoning_effort")
+#: What state.json remembers of config.toml while a key that carries a model is in use.
+BEFORE = "config_before"
 
 
 # config.toml, the little of it codex-switch reads ------------------------------------------------------------
@@ -60,6 +68,21 @@ def _value(body: str, key: str) -> str | None:
 def top_value(text: str, key: str) -> str | None:
     first = _SECTION.search(text)
     return _value(text[: first.start()] if first else text, key)
+
+
+def with_top_value(text: str, key: str, value: str | None) -> str:
+    """*text* with the top-level *key* set to *value*, or without it for None, one line changed. A new key goes
+    after the last top-level line, above the blank lines before the first section, and is removed from there."""
+    first = _SECTION.search(text)
+    top, rest = (text[: first.start()], text[first.start():]) if first else (text, "")
+    line = re.compile(rf"^[ \t]*{re.escape(key)}[ \t]*=.*(?:\n|\Z)", re.M)
+    new = f"{key} = {_toml_string(value)}\n" if value is not None else ""
+    if line.search(top):
+        return line.sub(lambda _match: new, top, count=1) + rest
+    if value is None:
+        return text
+    body = top.rstrip("\n")
+    return (body + "\n" if body else "") + new + top[len(body) + (1 if body else 0):] + rest
 
 
 def sections(text: str) -> list[tuple[str, int, int]]:
@@ -145,20 +168,25 @@ def gateway_of(key: str) -> tuple[str, str] | None:
 
 
 def sync(store: Store) -> list[str]:
-    """Saves the live login into its account, or keeps it as a new one. Returns what to tell the person."""
+    """Saves the live login into its account, or keeps it as a new one. Returns what to tell the person.
+
+    A key kept in several groups belongs to the copy of the active group. Another group's copy makes that group
+    the active one."""
     live = read()
     identity = describe(live)
     if identity is None:
         return []
     state = store.state()
-    account = store.find_by_key(identity.key)
+    account = store.find_by_key(identity.key, state["active_group"]) or store.find_by_key(identity.key)
     if account is not None:
-        if account.get("auth") != live:
+        changed_account = account.get("auth") != live
+        if changed_account:
             account["auth"] = live
             if account.get("kind") == "login":
                 account.update(title=identity.title, detail=identity.detail, email=identity.email,
                                plan=identity.plan, account_id=identity.account_id)
                 account.pop("signed_out", None)
+        if _keep_choices(account, state) or changed_account:
             store.save(account)
         group = store.group(state, account["group"])
         changed = False
@@ -193,6 +221,55 @@ def sync(store: Store) -> list[str]:
     return [f"Codex's login was no account kept here: it is kept as {account['name']}."]
 
 
+def config_of(account: dict[str, Any]) -> dict[str, str]:
+    """What *account* carries of Codex's choice of provider and model: a gateway key's, given when it was added."""
+    config = account.get("config") if account.get("kind") == "gateway-key" else None
+    if not isinstance(config, dict):
+        return {}
+    return {key: value for key, value in config.items() if key in CARRIED and isinstance(value, str) and value}
+
+
+def _keep_choices(account: dict[str, Any], state: dict[str, Any]) -> bool:
+    """Saves into *account*, the one codex-switch put and that carries a model, the model and efforts config.toml
+    holds now: a person's pick while it is in use stays with it. Returns whether one changed."""
+    before = state.get(BEFORE)
+    config = account.get("config")
+    group = state["groups"].get(account["group"]) or {}
+    if not isinstance(before, dict) or not isinstance(config, dict) or not config_of(account) \
+            or state["active_group"] != account["group"] or group.get("active") != account["id"]:
+        return False
+    text = config_text()
+    changed = False
+    for key in CHOSEN:
+        value = top_value(text, key) if key in config and key in before else None
+        if value and value != config[key]:
+            config[key] = value
+            changed = True
+    return changed
+
+
+def carried(text: str, account: dict[str, Any], before: dict[str, Any]) -> tuple[str, dict[str, Any]]:
+    """*text* with the values *account* carries, and the keys an earlier account carried back to what they held
+    before. Returns it, and what to remember of the values before while *account* is in use."""
+    wanted = config_of(account)
+    after: dict[str, Any] = {}
+    for key in CARRIED:
+        if key in wanted:
+            after[key] = before[key] if key in before else top_value(text, key)
+            text = with_top_value(text, key, wanted[key])
+        elif key in before:
+            text = with_top_value(text, key, before[key])
+    return text, after
+
+
+def _remember(store: Store, state: dict[str, Any], values: dict[str, Any]) -> None:
+    if values:
+        state[BEFORE] = values
+    else:
+        state.pop(BEFORE, None)
+    store.save_state(state)
+
+
 def _gateway_detail(masked: str, base_url: str) -> str:
     host = re.sub(r"^[a-z]+://([^/:]+).*$", r"\1", base_url or "")
     return f"{masked} · {host}" if host else masked
@@ -205,15 +282,23 @@ def auth_of(account: dict[str, Any]) -> dict[str, Any]:
     raise Refused("internal", f"The account {account.get('name')} keeps no login.")
 
 
-def put(account: dict[str, Any]) -> None:
-    """Make Codex use *account*: auth.json, and the token of its gateway's provider entry. Both or neither: a
-    stop in between waits until both are written, and a failed second write puts the first back."""
+def put(store: Store, account: dict[str, Any], state: dict[str, Any] | None = None) -> None:
+    """Make Codex use *account*: auth.json, the token of its gateway's provider entry, and the provider and model it
+    carries. Both files or neither: a stop in between waits until both are written, and a failed second write puts
+    the first back. *state* is the caller's copy of the store's state, which it saves after: it learns there what
+    config.toml held before, which is saved before the keys change and forgotten once they hold it again."""
     check_storage()
     auth = auth_of(account)
-    old_text = new_text = None
+    state = state if state is not None else store.state()
+    before = state.get(BEFORE) if isinstance(state.get(BEFORE), dict) else {}
+    old_text = new_text = config_text() if account.get("kind") == "gateway-key" or before else None
     if account.get("kind") == "gateway-key" and account.get("provider"):
-        old_text = config_text()
         new_text = with_provider_token(old_text, str(account["provider"]), str(auth.get("OPENAI_API_KEY") or ""))
+    after = before
+    if new_text is not None:
+        new_text, after = carried(new_text, account, before)
+    if any(key not in before for key in after):
+        _remember(store, state, {**after, **before})
     blocked = {signal.SIGTERM, signal.SIGINT, signal.SIGHUP}
     previous = signal.pthread_sigmask(signal.SIG_BLOCK, blocked)
     try:
@@ -228,6 +313,8 @@ def put(account: dict[str, Any]) -> None:
                 raise
     finally:
         signal.pthread_sigmask(signal.SIG_SETMASK, previous)
+    if after != state.get(BEFORE, {}):
+        _remember(store, state, after)
 
 
 def write_auth(auth: dict[str, Any]) -> None:

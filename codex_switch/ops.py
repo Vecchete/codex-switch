@@ -26,11 +26,20 @@ METHODS = [
      "flow": "secret", "groups": ["own", "proxy"],
      "fields": [{"id": "secret", "label": "Key", "type": "secret"},
                 {"id": "base_url", "label": "Gateway URL", "type": "url"},
-                {"id": "provider", "label": "Provider entry of config.toml", "type": "text", "optional": True}]},
+                {"id": "provider", "label": "Provider entry of config.toml", "type": "text", "optional": True},
+                {"id": "model", "label": "Model", "type": "text", "optional": True, "advanced": True},
+                {"id": "model_reasoning_effort", "label": "Reasoning effort", "type": "text", "optional": True,
+                 "advanced": True},
+                {"id": "plan_mode_reasoning_effort", "label": "Reasoning effort in plan mode", "type": "text",
+                 "optional": True, "advanced": True},
+                {"id": "model_catalog_json", "label": "Model catalog file", "type": "text", "optional": True,
+                 "advanced": True}]},
 ]
 CAPABILITIES = ["groups", "login", "add", "renew", "usage", "auto", "five-hour", "order", "rename", "refresh"]
 REFRESH_AFTER = 7 * 86400
 _KEY = re.compile(r"^[\x21-\x7e]{8,1024}$")
+_MODEL = re.compile(r"^[\x21-\x7e]{1,200}$")
+_EFFORT = re.compile(r"^[a-z]{1,20}$")
 OPENAI = "https://api.openai.com/v1"
 
 
@@ -97,6 +106,8 @@ def view(store: Store, account: dict[str, Any], reading: dict[str, Any], positio
             facts.append({"label": "Gateway", "value": account["base_url"]})
         if account.get("provider"):
             facts.append({"label": "Provider entry", "value": account["provider"]})
+        if live.config_of(account).get("model"):
+            facts.append({"label": "Model", "value": live.config_of(account)["model"]})
     facts.append({"label": "Added", "at": account.get("added_at")})
     logo = "gateway" if account.get("kind") == "gateway-key" else "openai"
     return {"id": account["id"], "name": account["name"], "group": account["group"], "kind": account["kind"],
@@ -164,7 +175,7 @@ def use(store: Store, wanted: str, *, by_hand: bool) -> dict[str, Any]:
             group["held"] = account["id"]
             store.save_state(state)
         return {"changed": False, "message": f"Codex uses {account['name']} already.", "notes": notes}
-    live.put(account)
+    live.put(store, account, state)
     moved = state["active_group"] != account["group"]
     state["active_group"] = account["group"]
     group["active"] = account["id"]
@@ -192,7 +203,7 @@ def group_use(store: Store, name: str) -> dict[str, Any]:
         return {"changed": False, "message": f"Group {name} is active already, on {chosen['name']}.", "notes": notes}
     if chosen.get("signed_out"):
         raise Refused("signed-out", f"{chosen['name']}'s sign-in ended: sign in again first.")
-    live.put(chosen)
+    live.put(store, chosen, state)
     state["active_group"] = name
     group["active"] = chosen["id"]
     group["held"] = None
@@ -207,6 +218,9 @@ def group_move(store: Store, wanted: str, name: str) -> dict[str, Any]:
     account = store.get(wanted)
     if account["group"] == name:
         return {"changed": False, "message": f"{account['name']} is in group {name} already.", "notes": notes}
+    other = store.kept_already(str(account.get("key") or ""), name) if account.get("key") else None
+    if other is not None and other["id"] != account["id"]:
+        raise Refused("exists", f"Group {name} keeps that key already, as {other['name']}.", account=other["id"])
     state = store.state()
     old = store.group(state, account["group"])
     was_live = state["active_group"] == account["group"] and old.get("active") == account["id"]
@@ -252,6 +266,26 @@ def _get(url: str, key: str, timeout: float = 8.0) -> Any:
                                                    "User-Agent": "codex-switch"})
     with urllib.request.urlopen(request, timeout=timeout) as response:  # noqa: S310 - the URL the person gave
         return json.loads(response.read(1_000_000) or b"null")
+
+
+def _carried(fields: dict[str, str], provider: str) -> dict[str, str]:
+    """What a gateway key carries of Codex's choice of provider and model, from the fields it is added with. A key
+    added with a model, an effort or a catalog carries them, and its provider entry as `model_provider`."""
+    given = {key: (fields.get(key) or "").strip() for key in live.CARRIED if key != "model_provider"}
+    given = {key: value for key, value in given.items() if value}
+    if not given:
+        return {}
+    if not provider:
+        raise Refused("invalid", "A model goes with the provider entry that serves it: give --field provider=ENTRY.")
+    if not _MODEL.match(given.get("model", "-")):
+        raise Refused("invalid", "A model's name is one word of printable characters.")
+    for key in ("model_reasoning_effort", "plan_mode_reasoning_effort"):
+        if not _EFFORT.match(given.get(key, "medium")):
+            raise Refused("invalid", f"{key} is one word, such as medium or high.")
+    catalog = given.get("model_catalog_json")
+    if catalog is not None and not (os.path.isabs(catalog) and os.path.isfile(catalog)):
+        raise Refused("not-found", f"No model catalog at {catalog}: give the absolute path of a file.")
+    return {"model_provider": provider, **given}
 
 
 def _verify(kind: str, key: str, base_url: str | None, notes: list[str]) -> None:
@@ -317,14 +351,18 @@ def add(store: Store, *, method: str, name: str | None, group: str | None, field
             host = re.sub(r"^[a-z]+://([^/:]+).*$", r"\1", base_url)
             extra = {"base_url": base_url, "provider": provider, "title": "Gateway key",
                      "detail": f"{mask(key)} · {host}"}
-        existing = store.find_by_key(identity.key)
+            config = _carried(fields, provider)
+            if config:
+                extra["config"] = config
+        existing = store.kept_already(identity.key, group)
         if existing is not None:
-            raise Refused("exists", f"That key is kept already, as {existing['name']} in group {existing['group']}.",
+            raise Refused("exists", f"That key is kept already in group {group}, as {existing['name']}.",
                           account=existing["id"])
         _verify(kind, key, extra.get("base_url"), notes)
-    existing = store.find_by_key(identity.key)
+    existing = store.kept_already(identity.key, group)
     if existing is not None:
-        raise Refused("exists", f"That login is kept already, as {existing['name']} in group {existing['group']}.",
+        what = "login" if identity.kind == "login" else "key"
+        raise Refused("exists", f"That {what} is kept already, as {existing['name']} in group {existing['group']}.",
                       account=existing["id"])
     if name is not None:
         store.check_name(name)
@@ -353,9 +391,10 @@ def renew(store: Store, wanted: str, secret: str) -> dict[str, Any]:
     identity = describe(auth)
     if identity.key == account.get("key"):
         return {"changed": False, "message": f"{account['name']} has that key already.", "notes": notes}
-    other = store.find_by_key(identity.key)
+    other = store.kept_already(identity.key, account["group"])
     if other is not None:
-        raise Refused("exists", f"That key is kept already, as {other['name']}.", account=other["id"])
+        raise Refused("exists", f"That key is kept already in group {account['group']}, as {other['name']}.",
+                      account=other["id"])
     _verify(account["kind"], key, account.get("base_url"), notes)
     account.update(auth=auth, key=identity.key)
     host = re.sub(r"^[a-z]+://([^/:]+).*$", r"\1", account.get("base_url") or "")
@@ -364,7 +403,7 @@ def renew(store: Store, wanted: str, secret: str) -> dict[str, Any]:
     store.save(account)
     store.usage_path(account["id"]).unlink(missing_ok=True)
     if live_id(store) == account["id"]:
-        live.put(account)
+        live.put(store, account)
         _after_switch(notes)
     return {"changed": True, "message": f"{account['name']} has its new key.", "notes": notes}
 
@@ -477,7 +516,7 @@ def watch(store: Store) -> dict[str, Any]:
         return {"changed": False, "message": f"No account of group {name} has room now.", "notes": notes}
     if current is not None and chosen["id"] == current["id"]:
         return {"changed": False, "message": f"{current['name']} has room.", "notes": notes}
-    live.put(chosen)
+    live.put(store, chosen)
     state = store.state()
     group = store.group(state, name)
     group["active"] = chosen["id"]
