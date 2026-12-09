@@ -490,19 +490,16 @@ def watch(store: Store) -> dict[str, Any]:
 
 
 def refresh(store: Store) -> dict[str, Any]:
-    """Renews the sign-ins Codex would renew itself: those last renewed more than a week ago, so a refresh token
-    that waits is never too old."""
+    """Renews the sign-ins that wait, last renewed more than a week ago, so a refresh token that waits is never too
+    old. The login in use is Codex's to renew, as it does when it runs."""
     notes = live.sync(store)
     active = live_id(store)
-    running = bool(daemon.running_sessions())
     renewed = []
     for account in store.accounts():
-        if account.get("kind") != "login" or account.get("signed_out"):
+        if account.get("kind") != "login" or account.get("signed_out") or account["id"] == active:
             continue
         last = usage.epoch((account.get("auth") or {}).get("last_refresh")) or 0
         if now() - last < REFRESH_AFTER:
-            continue
-        if account["id"] == active and running:
             continue
         try:
             account = usage.renew(store, account)
@@ -512,8 +509,6 @@ def refresh(store: Store) -> dict[str, Any]:
         except Exception as error:  # noqa: BLE001 - one account's failure never stops the others
             notes.append(f"{account['name']}: its sign-in could not be renewed ({error.__class__.__name__}).")
             continue
-        if account["id"] == active:
-            live.put(account)
         renewed.append(account["name"])
     message = f"Renewed {', '.join(renewed)}." if renewed else "No sign-in needed renewing."
     return {"changed": bool(renewed), "message": message, "notes": notes}

@@ -396,13 +396,15 @@ class Renewal(Rig):
         self.assertEqual(self.live()["tokens"]["refresh_token"], "refresh-ana-1")
         self.assertNotIn("POST", [request[0] for request in self.vendor.requests])
 
-    def test_with_no_codex_running_the_login_in_use_is_renewed_in_place(self):
-        self.set_live(chatgpt("ana@example.com", expires_in=-60))
+    def test_the_login_in_use_is_codexs_to_renew_even_with_no_codex_seen(self):
+        self.set_live(chatgpt("ana@example.com", expires_in=-60, last_refresh="2026-11-01T00:00:00Z"))
         self.call("list")
         self.vendor.renewals["refresh-ana-1"] = chatgpt("ana@example.com", generation=2)["tokens"]
-        self.vendor.windows("access-ana-2", 7, 7)
-        self.assertEqual(self.accounts("--refresh")["ana"]["limits"][0]["used"], 7)
-        self.assertEqual(self.live()["tokens"]["refresh_token"], "refresh-ana-2")
+        listed = self.accounts("--refresh")
+        self.assertIn("Codex renews it", listed["ana"]["reading"]["error"])
+        self.assertFalse(self.call("refresh")["changed"])
+        self.assertEqual(self.live()["tokens"]["refresh_token"], "refresh-ana-1")
+        self.assertNotIn("POST", [request[0] for request in self.vendor.requests])
 
     def test_a_refused_renewal_marks_the_account_signed_out(self):
         self.set_live(chatgpt("ana@example.com", expires_in=-60))

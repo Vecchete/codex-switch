@@ -1,9 +1,9 @@
 """What each account has left, read from where Codex's own /status reads it, no more often than allowed.
 
 A ChatGPT sign-in: GET https://chatgpt.com/backend-api/wham/usage with that account's own access token, its 5-hour
-and weekly windows and the limits of single models. An access token that ran out is renewed first, for an account
-not in use (codex-switch alone holds that copy), or for the one in use while no Codex runs; otherwise Codex renews
-it itself. A gateway key: its budget from the gateway's /key/info (LiteLLM's). An OpenAI API key: nothing gives out
+and weekly windows and the limits of single models. An access token that ran out is renewed first for an account
+not in use, whose copy codex-switch alone holds. The login in use is Codex's to renew: two renewals with one refresh
+token sign the account out, and a Codex of another user on a shared folder is a Codex codex-switch cannot see. A gateway key: its budget from the gateway's /key/info (LiteLLM's). An OpenAI API key: nothing gives out
 its credit.
 """
 
@@ -163,7 +163,7 @@ def read_login(store: Store, account: dict[str, Any], *, active: bool, codex_run
                timeout: float) -> list[dict[str, Any]]:
     auth = account.get("auth") if isinstance(account.get("auth"), dict) else {}
     if token_expired(auth):
-        if active and codex_running:
+        if active:
             raise LookupError("its access token ran out: Codex renews it at its next request")
         account = renew(store, account, timeout=timeout)
         if active:
