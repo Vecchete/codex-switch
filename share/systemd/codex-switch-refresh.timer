@@ -1,0 +1,10 @@
+[Unit]
+Description=codex-switch: keep the Codex sign-ins that wait from growing too old
+
+[Timer]
+OnBootSec=10min
+OnUnitActiveSec=12h
+RandomizedDelaySec=30min
+
+[Install]
+WantedBy=timers.target

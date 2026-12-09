@@ -1,0 +1,6 @@
+[Unit]
+Description=codex-switch: one look of rotation at the Codex accounts
+
+[Service]
+Type=oneshot
+ExecStart=%h/.local/bin/codex-switch watch

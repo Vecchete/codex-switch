@@ -1,0 +1,6 @@
+[Unit]
+Description=codex-switch: renew the Codex sign-ins that wait for it
+
+[Service]
+Type=oneshot
+ExecStart=%h/.local/bin/codex-switch refresh

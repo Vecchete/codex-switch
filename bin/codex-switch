@@ -1,0 +1,16 @@
+#!/usr/bin/env python3
+"""codex-switch: keep several Codex accounts and keys, and switch the one Codex uses."""
+
+import os
+import sys
+
+_HERE = os.path.dirname(os.path.realpath(__file__))
+for _candidate in (os.path.join(_HERE, os.pardir), os.path.join(_HERE, os.pardir, "share", "codex-switch")):
+    if os.path.isfile(os.path.join(_candidate, "codex_switch", "cli.py")):
+        sys.path.insert(0, os.path.realpath(_candidate))
+        break
+
+from codex_switch.cli import main  # noqa: E402
+
+if __name__ == "__main__":
+    sys.exit(main())

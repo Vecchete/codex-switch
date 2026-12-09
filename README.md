@@ -1,0 +1,217 @@
+# codex-switch
+
+Keep several Codex accounts and keys on one Linux machine, and switch the one Codex uses with one command.
+ChatGPT sign-ins, OpenAI API keys and the keys of LLM gateways such as LiteLLM are all accounts, and nothing
+else changes: the same `~/.codex`, the same config, rules, MCP servers and sessions for every account.
+
+```text
+$ codex-switch personal
+Codex uses personal from its next session.
+```
+
+codex-switch is an independent project. It is not made or endorsed by OpenAI. It works on the file where Codex
+keeps its login, so an update of Codex can break it. [Compatibility](#compatibility) lists the versions it was
+tested with.
+
+## Contents
+
+- [Why](#why)
+- [Features](#features)
+- [Requirements](#requirements)
+- [Install](#install)
+- [Quick start](#quick-start)
+- [Usage](#usage)
+- [What a switch changes](#what-a-switch-changes)
+- [Gateway keys](#gateway-keys)
+- [Groups](#groups)
+- [Rotation](#rotation)
+- [Running Codex sessions](#running-codex-sessions)
+- [Your data](#your-data)
+- [For programs](#for-programs)
+- [Limitations](#limitations)
+- [Compatibility](#compatibility)
+- [Uninstall](#uninstall)
+- [Tests](#tests)
+- [License](#license)
+
+## Why
+
+Codex keeps one login per `CODEX_HOME`. With more than one account, the usual ways to change have a cost:
+
+- `codex logout` and `codex login` every time: each change asks for a sign-in, and `codex login` revokes the
+  login it replaces, so the account you leave has to sign in again next time.
+- One `CODEX_HOME` per account: each account then has its own config, rules, MCP servers and sessions.
+
+codex-switch keeps every account signed in and swaps only the login.
+
+## Features
+
+- One command switches Codex, from any folder. New Codex sessions and Codex's background app server take the new
+  account at once.
+- Sign-ins happen beside the login in use, never over it: nothing is logged out or revoked to add an account.
+- The tokens Codex renews go back to the account they belong to, told by the ChatGPT account and user, never by
+  which account is marked in use, so a Codex that started before a switch can't save its login into another
+  account.
+- `list` shows what each account has left: its 5-hour and weekly windows for a ChatGPT sign-in, as Codex's
+  `/status` shows them, its budget for a gateway key. The credit of an OpenAI API key is not readable, and it
+  says so.
+- Rotation, once you turn it on: when the account in use has no room left, Codex moves to the next account with
+  room, in the order you set. The 5-hour limit counts, unless you say otherwise.
+- The sign-ins that wait are renewed in the background before they grow too old.
+- Groups, for keys that belong together, and a JSON interface for programs that drive it.
+- No key or token is ever printed or put on a command line.
+
+## Requirements
+
+- Linux. macOS and Windows are not supported yet.
+- Python 3.8 or later, and Codex, with `codex` in the `PATH`.
+- Codex keeping its login in `auth.json`: `cli_auth_credentials_store` unset or `"file"` in `config.toml`. With
+  `"keyring"`, codex-switch says so and changes nothing.
+- A systemd user session for the background timers. Without one, everything else works: rotation then acts when
+  `codex-switch watch` runs.
+
+## Install
+
+```bash
+git clone https://github.com/Vecchete/codex-switch.git
+cd codex-switch
+./install.sh
+```
+
+| File | Installed to |
+|---|---|
+| `codex_switch/`, `bin/codex-switch` | `~/.local/share/codex-switch/`, linked from `~/.local/bin/codex-switch` |
+| `share/completion.bash` | `~/.local/share/bash-completion/completions/codex-switch` |
+| `share/systemd/*` | `~/.config/systemd/user/` |
+
+It installs no system package and needs no root. To update, pull and run it again: it copies only what changed,
+and never touches your accounts. `./install.sh --check` lists what differs and changes nothing.
+
+## Quick start
+
+```bash
+codex-switch                      # the login Codex has now is kept, as an account named after its e-mail
+codex-switch login --name work    # sign in to another ChatGPT account with a device code
+codex-switch work                 # switch to it
+codex-switch auto on              # move on by itself when an account has no room left
+```
+
+`codex-switch login` shows a page and a code: open the page anywhere, sign in to ChatGPT and enter the code.
+ChatGPT may ask you to allow device code sign-in for Codex in its security settings first.
+
+## Usage
+
+| Command | What it does |
+|---|---|
+| `codex-switch` | the accounts, the one in use marked `*`, with what each has left |
+| `codex-switch NAME`, `use NAME` | switch Codex to NAME |
+| `login [--name N] [--switch]` | sign in to ChatGPT with a device code, here |
+| `login --renew NAME` | sign in again to an account whose sign-in ended |
+| `add --method api-key [--name N]` | keep an OpenAI API key, read from standard input |
+| `add --method gateway-key --field base_url=URL [--field provider=ENTRY]` | keep a gateway key, see [Gateway keys](#gateway-keys) |
+| `renew NAME` | give a key account its new key, from standard input |
+| `rename NAME NEW`, `delete NAME` | rename, or forget an account here; nothing is revoked |
+| `order NAME...`, `order --by-kind` | the order rotation follows: yours, or sign-ins, gateway keys, then API keys |
+| `auto on\|off`, `auto 5-hour on\|off` | rotation, and whether the 5-hour limit counts for it |
+| `group`, `group use G`, `group move NAME G` | see [Groups](#groups) |
+| `list --refresh` | read the limits now, no more often than the vendor allows |
+| `refresh` | renew the sign-ins that wait, as the timer does |
+
+A key is read from standard input, never from the command line: `codex-switch add --method api-key --name ci`
+asks for it, and `printf '%s\n' "$KEY" | codex-switch add --method api-key --name ci` passes it.
+
+## What a switch changes
+
+- `$CODEX_HOME/auth.json` (`~/.codex/auth.json`) holds the account's login. When it is a symbolic link, the link
+  stays and the file it names is written, with its mode, owner and group.
+- For a gateway key with a provider entry, the `experimental_bearer_token` line of that entry in `config.toml`.
+  The entry's other lines, `model_provider` and the model names are yours: codex-switch never changes them.
+- Codex's background app server restarts, when it runs, to take the new login.
+
+Both files are written aside, then renamed in place, under Codex's own locks (`auth.lock` and `auth.json.lock`),
+so a Codex that renews its tokens at that moment waits, and never writes its login over the switch.
+
+## Gateway keys
+
+A gateway such as LiteLLM gives each person or team a key, and Codex reaches it through a provider entry of
+`config.toml`:
+
+```toml
+model_provider = "gateway"
+
+[model_providers.gateway]
+name = "Team gateway"
+base_url = "https://gateway.example.com/v1"
+experimental_bearer_token = "..."
+wire_api = "responses"
+```
+
+Keep each key with the entry it goes to: `--field provider=gateway`. A switch to it writes its token there and in
+`auth.json`. A key that such an entry already carries is recognised as a gateway key the first time
+codex-switch runs. `list` shows its budget when the gateway answers `/key/info`, as LiteLLM does.
+
+## Groups
+
+Every account is in one group, `own` unless you say otherwise. One group is active: Codex uses an account of it,
+and rotation moves only within it. `group use G` switches to group G, on its first account with room when
+rotation is on there, on the account it used last otherwise. A group without an account is refused, so Codex is
+never left on an account of another group. `group move NAME G` moves an account; moving the one in use makes its
+new group the active one.
+
+## Rotation
+
+`codex-switch auto on` turns it on for the active group, and a timer looks every 5 minutes. When the account in use
+has no room left (its week used up, its 5-hour window too unless `auto 5-hour off`, a gateway key over its budget,
+or a sign-in that ended), Codex moves to the first account with room, in your order (`order NAME...`) or by kind.
+It never leaves an account that has room, so a session is not stopped for nothing. A switch you make by hand is
+held until that account has no room either.
+
+## Running Codex sessions
+
+Codex keeps its login in memory. A session that runs keeps the account it started on until it renews its token,
+then stops with "Your access token could not be refreshed because you have since logged out or signed in to
+another account": restart it, or `codex resume` to go on with its conversation. A switch tells you how many
+sessions run. Rotation switches when the account in use has no room left, when those sessions are stopped by the
+limit anyway.
+
+## Your data
+
+Everything stays in `~/.codex-accounts` (`CODEX_SWITCH_HOME`), readable by you alone: a file per account with its
+login, the groups and settings, and the last limits read. A sign-in runs in a folder of its own there, removed
+when it ends. codex-switch talks to `auth.openai.com` to renew a sign-in, to `chatgpt.com` to read the limits, to
+`api.openai.com` to check an API key you add, and to your gateway. Nothing else leaves the machine.
+
+## For programs
+
+Every command takes `--json`: one JSON object on standard output, `{"protocol": 1, "ok": true, ...}`, or
+`{"protocol": 1, "ok": false, "error": {"code": ..., "message": ...}}`. Exit status 0 done, 1 refused, 2 a wrong
+call, 75 busy. `codex-switch protocol --json` says what it speaks. Sign-ins for programs are `login start`, then
+`login state FLOW` until it ends. [docs/protocol.md](docs/protocol.md) has the whole contract.
+
+## Limitations
+
+- A running Codex session keeps its account until its next token renewal: see above.
+- The credit of an OpenAI API key cannot be read.
+- Rotation looks every 5 minutes; it does not move a request that already met a limit.
+- ChatGPT's device code sign-in must be allowed for the account.
+
+## Compatibility
+
+Tested with Codex 0.174.0 on Ubuntu 22.04, 24.04 and 26.04, and Debian 12 and 13.
+
+## Uninstall
+
+```bash
+./install.sh --remove
+```
+
+The accounts stay in `~/.codex-accounts`. Remove that folder too to forget them.
+
+## Tests
+
+The suites run in throwaway containers, never on your machine: `tests/run.sh` (all the systems) or
+`tests/run.sh 24.04`. `tests/run-mutants.sh` breaks one guard at a time and checks that a test catches each.
+
+## License
+
+MIT, see [LICENSE](LICENSE).

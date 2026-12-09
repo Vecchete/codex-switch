@@ -1,0 +1,9 @@
+[Unit]
+Description=codex-switch: rotation of the Codex accounts, while it is on
+
+[Timer]
+OnBootSec=2min
+OnUnitActiveSec=5min
+
+[Install]
+WantedBy=timers.target
