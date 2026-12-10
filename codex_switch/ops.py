@@ -10,7 +10,7 @@ import urllib.error
 import urllib.request
 from typing import Any
 
-from . import PROTOCOL, VERSION, commit, daemon, files, live, rotation, timers, usage
+from . import PROTOCOL, VERSION, commit, daemon, files, live, rotation, sessions, timers, usage
 from .files import Refused, mask
 from .identity import api_key_auth, describe
 from .store import KINDS, Store, now
@@ -152,17 +152,27 @@ def listing(store: Store, *, group: str | None, all_groups: bool, refresh: bool)
 # Switching -------------------------------------------------------------------------------------------------------
 
 
-def _after_switch(notes: list[str], *, wait: bool = False) -> None:
-    """Restarts Codex's app server for the new login: in the background for a person, while the watch waits for
-    it, since its timer's service ends the moment it returns."""
-    if not wait and daemon.restart_app_server():
-        notes.append("Codex's app server restarts to take it.")
-    elif wait and daemon.restart_app_server(wait=True):
-        notes.append("Codex's app server restarted to take it.")
-    running = daemon.running_sessions()
-    if running:
-        notes.append(f"{len(running)} Codex session{'s' if len(running) > 1 else ''} running started on the "
-                     "previous account: each stops at its next sign-in renewal. Restart it, or `codex resume`.")
+def _after_switch(store: Store, notes: list[str], *, wait: bool = False) -> None:
+    """After the login in use changed: the moment is kept, Codex's app server restarts for the new login, and the
+    Codex sessions follow it (sessions.py), inline for the watch, since its timer's service ends the moment it returns,
+    in the background for a person. The note names the sessions nothing can bring along."""
+    state = store.state()
+    switched_at = now()
+    state["switched_at"] = switched_at
+    store.save_state(state)
+    runs = sessions.at_switch(switched_at)
+    if wait:
+        if daemon.restart_app_server(wait=True):
+            notes.append("Codex's app server restarted to take it.")
+        left = sessions.follow(store, reload=True)
+    else:
+        if runs:
+            notes.append("Codex's app server restarts to take it.")
+        sessions.follow_in_background()
+        left = sessions.unreachable(switched_at)
+    if left:
+        notes.append(f"{left} Codex session{'s' if left > 1 else ''} running started on the previous account: "
+                     "each stops at its next sign-in renewal. Restart it, or `codex resume`.")
 
 
 def use(store: Store, wanted: str, *, by_hand: bool) -> dict[str, Any]:
@@ -188,7 +198,7 @@ def use(store: Store, wanted: str, *, by_hand: bool) -> dict[str, Any]:
     store.save_state(state)
     if moved:
         notes.append(f"Group {account['group']} is the active group now.")
-    _after_switch(notes)
+    _after_switch(store, notes)
     return {"changed": True, "message": f"Codex uses {account['name']} from its next session.", "notes": notes}
 
 
@@ -213,7 +223,7 @@ def group_use(store: Store, name: str) -> dict[str, Any]:
     group["active"] = chosen["id"]
     group["held"] = None
     store.save_state(state)
-    _after_switch(notes)
+    _after_switch(store, notes)
     return {"changed": True, "message": f"Group {name} is active, on {chosen['name']}.", "notes": notes}
 
 
@@ -409,7 +419,7 @@ def renew(store: Store, wanted: str, secret: str) -> dict[str, Any]:
     store.usage_path(account["id"]).unlink(missing_ok=True)
     if live_id(store) == account["id"]:
         live.put(store, account)
-        _after_switch(notes)
+        _after_switch(store, notes)
     return {"changed": True, "message": f"{account['name']} has its new key.", "notes": notes}
 
 
@@ -504,14 +514,26 @@ def auto(store: Store, *, group: str | None, setting: str, value: bool | None) -
 
 def watch(store: Store) -> dict[str, Any]:
     """One look at the active group: with rotation on and no room left on the account in use, the best one. Then
-    Codex's app server, when it runs on another account than the one in use."""
+    Codex's app server, when it runs on another account than the one in use, and the Codex sessions a switch left to
+    bring along."""
     notes = live.sync(store)
     result = _rotate(store, notes)
     if not result["changed"]:
         healed = daemon.heal(live.read())
         if healed:
             notes.append(healed)
+        sessions.follow(store, reload=bool(healed))
     return result
+
+
+def follow_switch(store: Store) -> dict[str, Any]:
+    """`codex-switch watch sessions`, which a switch by hand starts in the background: Codex's app server restarts for
+    the new login, then the Codex sessions follow it (sessions.keep_following)."""
+    notes = []
+    if daemon.restart_app_server(wait=True):
+        notes.append("Codex's app server restarted to take it.")
+    sessions.keep_following(store)
+    return {"changed": False, "message": "The Codex sessions followed the switch.", "notes": notes}
 
 
 def _rotate(store: Store, notes: list[str]) -> dict[str, Any]:
@@ -538,7 +560,7 @@ def _rotate(store: Store, notes: list[str]) -> dict[str, Any]:
     group["held"] = None
     store.save_state(state)
     left = f"{current['name']} has no room left: " if current is not None else ""
-    _after_switch(notes, wait=True)
+    _after_switch(store, notes, wait=True)
     return {"changed": True, "message": f"{left}Codex uses {chosen['name']} from its next session.",
             "notes": notes}
 

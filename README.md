@@ -47,7 +47,7 @@ codex-switch keeps every account signed in and swaps only the login.
 ## Features
 
 - One command switches Codex, from any folder. New Codex sessions and Codex's background app server take the new
-  account at once.
+  account at once, and the sessions that run go on with it: see [Running Codex sessions](#running-codex-sessions).
 - Sign-ins happen beside the login in use, never over it: nothing is logged out or revoked to add an account.
 - The tokens Codex renews go back to the account they belong to, told by the ChatGPT account and user, never by
   which account is marked in use, so a Codex that started before a switch can't save its login into another
@@ -67,6 +67,8 @@ codex-switch keeps every account signed in and swaps only the login.
 
 - Linux. macOS and Windows are not supported yet.
 - Python 3.8 or later, and Codex, with `codex` in the `PATH`.
+- tmux 3.0 or later, only to bring back a Codex session that runs alone, see
+  [Running Codex sessions](#running-codex-sessions).
 - Codex keeping its login in `auth.json`: `cli_auth_credentials_store` unset or `"file"` in `config.toml`. With
   `"keyring"`, codex-switch says so and changes nothing.
 - A systemd user session for the background timers. Without one, everything else works: rotation then acts when
@@ -133,6 +135,7 @@ asks for it, and `printf '%s\n' "$KEY" | codex-switch add --method api-key --nam
   restart, which runs in a scope of its own of your systemd when one runs, so that the end of the timer's service
   does not end it. At each look the watch also asks the app server which account it runs with, and restarts it
   when that is not the account in use, as a restart that did not happen leaves it.
+- The Codex sessions that run go on with the new account, see [Running Codex sessions](#running-codex-sessions).
 
 Both files are written aside, then renamed in place, under Codex's own locks (`auth.lock` and `auth.json.lock`),
 so a Codex that renews its tokens at that moment waits, and never writes its login over the switch.
@@ -183,19 +186,41 @@ held until that account has no room either.
 
 ## Running Codex sessions
 
-Codex keeps its login in memory. A session of the Codex command line that runs on Codex's background app server
-reconnects by itself when the app server restarts, and its next message goes out on the new account. A session
-that runs alone keeps the account it started on until it renews its token, then stops with "Your access token
-could not be refreshed because you have since logged out or signed in to another account": restart it, or
-`codex resume` to go on with its conversation. A switch tells you how many sessions run. Rotation switches when
-the account in use has no room left, when those sessions are stopped by the limit anyway.
+Codex keeps its login in memory, so a switch brings the sessions that run along.
+
+A session of the Codex command line runs on Codex's background app server, unless Codex runs it alone. The app
+server restarts to take the new account, and the session reconnects by itself: its next message goes out on the new
+account. When the limit of the account the switch left stopped its last turn, codex-switch has it go on: once the
+session is back on the app server, it queues this message for it there (`codex queue`), once, and the work carries
+on without a `continue` typed:
+
+> Resume after the account change: this session's Codex account reached its usage limit, so Codex now runs on
+> another account, and the last turn stopped before its end.
+> Continue where you left off. Check what was already done before you repeat a step.
+
+Codex runs a session alone with `--no-daemon`, a setting given on its command line (`-c`), a profile and a few more.
+Such a session keeps the account it started on until it renews its token, then stops with "Your access token could
+not be refreshed because you have since logged out or signed in to another account". In tmux, codex-switch brings
+it back in its pane: once the session waits with nothing typed, it presses Ctrl+D twice, which Codex takes for quit
+only then, and types `codex resume` with the session's id at the shell of the pane, with the message above when a
+limit stopped its last turn. When Codex was the pane's own program, the pane runs `codex resume` in its place. A
+session that works, waits on you, holds a draft or sits in a pane scrolled back is left until it waits: the watch
+looks again every 5 minutes, and after a switch by hand codex-switch looks every 10 seconds, an hour at most.
+
+Outside tmux, in another terminal, over SSH or in an editor's terminal, only root can press a key in a terminal
+(Linux 6.2 and later), so a session that runs alone stays on its account there, and the switch says how many: restart
+them, or `codex resume`. Rotation switches when the account in use has no room left, when those sessions are stopped
+by the limit anyway.
+
+`~/.codex-accounts/.sessions.log` says what was done.
 
 ## Your data
 
 Everything stays in `~/.codex-accounts` (`CODEX_SWITCH_HOME`), readable by you alone: a file per account with its
-login, the groups and settings, and the last limits read. A sign-in runs in a folder of its own there, removed
-when it ends. codex-switch talks to `auth.openai.com` to renew a sign-in, to `chatgpt.com` to read the limits, to
-`api.openai.com` to check an API key you add, and to your gateway. Nothing else leaves the machine.
+login, the groups and settings, the last limits read, and what a switch still has to do for the Codex sessions that
+run. A sign-in runs in a folder of its own there, removed when it ends. codex-switch talks to `auth.openai.com` to
+renew a sign-in, to `chatgpt.com` to read the limits, to `api.openai.com` to check an API key you add, and to your
+gateway. Nothing else leaves the machine.
 
 ## For programs
 
@@ -206,15 +231,15 @@ call, 75 busy. `codex-switch protocol --json` says what it speaks. Sign-ins for 
 
 ## Limitations
 
-- A Codex session that runs alone, not on the app server, keeps its account until its next token renewal: see
-  above.
+- A Codex session that runs alone, not on the app server, outside tmux, keeps its account until it ends: see
+  [Running Codex sessions](#running-codex-sessions).
 - The credit of an OpenAI API key cannot be read.
 - Rotation looks every 5 minutes; it does not move a request that already met a limit.
 - ChatGPT's device code sign-in must be allowed for the account.
 
 ## Compatibility
 
-Tested with Codex 0.174.0 on Ubuntu 22.04, 24.04 and 26.04, and Debian 12 and 13.
+Tested with Codex 0.175.0 on Ubuntu 22.04, 24.04 and 26.04, and Debian 12 and 13.
 
 ## Uninstall
 

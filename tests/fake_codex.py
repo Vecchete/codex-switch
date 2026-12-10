@@ -7,7 +7,8 @@ FAKE_CODEX_DIR holds its record (`calls`), and what the test decides:
     daemon         the app server runs (`app-server daemon version` answers running, with app-server.sock)
 
 Its restart takes FAKE_CODEX_RESTART_SECONDS (0.5), then writes `restarted`, and the account of auth.json in
-`server-account`, which the stand-in app server of the tests answers to account/read.
+`server-account`, which the stand-in app server of the tests answers to account/read. `queue` and `resume` are only
+recorded.
 """
 
 import base64
@@ -83,6 +84,11 @@ def main(argv: list[str]) -> int:
             account = {"type": "apiKey"}
         (STATE / "server-account").write_text(json.dumps(account))
         (STATE / "restarted").touch()
+        return 0
+    if argv[:1] == ["queue"]:
+        print(f"Queued message q-1 for thread {argv[argv.index('--thread') + 1]}.")
+        return 0
+    if argv[:1] == ["resume"]:
         return 0
     if argv[:2] == ["login", "status"]:
         try:

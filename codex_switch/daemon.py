@@ -7,7 +7,7 @@ from a service, the watch's timer for one, it would run in that service's cgroup
 there, the new app server with them, once the service ends. The watch also asks the app server which account it
 runs with, and restarts it when that is not the login in use, as a restart that did not happen leaves it. A session
 that runs alone keeps its account until it renews its token, then stops with "signed in to another account": it
-needs a restart, which a switch says.
+needs a restart, which sessions.py brings about.
 """
 
 from __future__ import annotations
@@ -62,11 +62,12 @@ def app_server(program: str) -> dict[str, Any] | None:
     return found if isinstance(found, dict) and found.get("status") == "running" else None
 
 
-def _in_own_scope(command: list[str]) -> list[str]:
+def in_own_scope(command: list[str], description: str = "codex-switch: restart of Codex's app server") -> list[str]:
+    """*command* in a scope of its own of the user's systemd when one runs, so that it outlives the service or the
+    command that starts it."""
     runner = shutil.which("systemd-run", path=search_path())
     if runner and timers.available():
-        return [runner, "--user", "--scope", "--quiet", "--collect",
-                "--description=codex-switch: restart of Codex's app server", "--", *command]
+        return [runner, "--user", "--scope", "--quiet", "--collect", f"--description={description}", "--", *command]
     return command
 
 
@@ -79,7 +80,7 @@ def restart_app_server(*, wait: bool = False) -> bool:
 
 
 def _restart(program: str, *, wait: bool) -> bool:
-    command = _in_own_scope([program, "app-server", "daemon", "restart"])
+    command = in_own_scope([program, "app-server", "daemon", "restart"])
     try:
         if wait:
             done = subprocess.run(command, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
@@ -108,8 +109,8 @@ def heal(live_auth: Any) -> str | None:
             "`codex app-server daemon restart`.")
 
 
-def running_sessions() -> list[int]:
-    """The process ids of this user's Codex sessions, the app server left out."""
+def codex_programs() -> list[tuple[int, list[str]]]:
+    """This user's Codex programs, the app server and codex-switch left out: each one's process id and words."""
     found = []
     uid = os.getuid()
     proc = Path("/proc")
@@ -133,5 +134,10 @@ def running_sessions() -> list[int]:
             continue
         if "app-server" in words or "codex-switch" in program:
             continue
-        found.append(int(entry.name))
+        found.append((int(entry.name), words))
     return sorted(found)
+
+
+def running_sessions() -> list[int]:
+    """The process ids of this user's Codex sessions, the app server left out."""
+    return [pid for pid, _words in codex_programs()]

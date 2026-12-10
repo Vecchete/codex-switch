@@ -53,6 +53,20 @@ class RealCodex(Rig):
         self.call("use", "api-key")
         self.assertEqual(self.auth_path.read_bytes(), written_by_codex)
 
+    def test_codex_resumes_a_session_in_its_folder_with_a_first_message(self):
+        # What codex-switch types in a tmux pane to bring back a session that ran alone.
+        done = self.codex("resume", "--help")
+        self.assertEqual(done.returncode, 0, done.stderr)
+        for words in ("[SESSION_ID] [PROMPT]", "-C, --cd <DIR>", "--no-daemon"):
+            self.assertIn(words, done.stdout)
+
+    def test_codex_queues_a_message_for_a_session_of_its_app_server(self):
+        # How codex-switch has a thread of the app server go on after a switch.
+        done = self.codex("queue", "--help")
+        self.assertEqual(done.returncode, 0, done.stderr)
+        for words in ("--thread <THREAD>", "--message <TEXT>"):
+            self.assertIn(words, done.stdout)
+
     @unittest.skipUnless(os.environ.get("CODEX_SWITCH_NETWORK_TESTS"), "reaches OpenAI: CODEX_SWITCH_NETWORK_TESTS=1")
     def test_the_page_and_code_codex_prints_are_read(self):
         flow = self.call("login", "start")["flow"]

@@ -9,7 +9,7 @@ if [ $# -gt 0 ] && [ "$1" != "--" ]; then
     shift
 fi
 [ "${1:-}" = "--" ] && shift
-image=codex-switch-tests:$system
+image=codex-switch-tests:$system-$(sha256sum "$TESTS/docker/Dockerfile" | cut -c1-12)
 docker image inspect "$image" >/dev/null 2>&1 || "$TESTS/run.sh" "$system" -- test_switch.Envelope >/dev/null
 exec docker run --rm -v "$ROOT:/src:ro" -e PYTHONDONTWRITEBYTECODE=1 "$image" \
     bash -c 'cp -r /src /home/tester/codex-switch && python3 /home/tester/codex-switch/tests/mutants.py "$@"' run "$@"

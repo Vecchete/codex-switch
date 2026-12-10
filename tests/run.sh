@@ -21,7 +21,8 @@ for system in "${systems[@]}"; do
         printf 'No system %s\n' "$system" >&2
         exit 2
     fi
-    image=codex-switch-tests:$system
+    # The image is named after its Dockerfile too, so a changed Dockerfile builds a new one.
+    image=codex-switch-tests:$system-$(sha256sum "$TESTS/docker/Dockerfile" | cut -c1-12)
     if ! docker image inspect "$image" >/dev/null 2>&1; then
         docker build -q --build-arg "BASE=$base" -t "$image" "$TESTS/docker" >/dev/null || { failed+=("$system"); continue; }
     fi

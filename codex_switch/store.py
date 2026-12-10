@@ -3,9 +3,12 @@
 ~/.codex-accounts/ (CODEX_SWITCH_HOME), folder 0700, files 0600:
     accounts/<id>.json   an account: its name, group, kind and the content of its auth.json
     state.json           the groups: the active one, and in each the account in use, the one a switch by hand
-                         holds, rotation on or off, the 5-hour limit counted or not, the order; and, while a
-                         gateway key that carries a model is in use, what config.toml held before it
+                         holds, rotation on or off, the 5-hour limit counted or not, the order; when the login in
+                         use last changed (switched_at); and, while a gateway key that carries a model is in use,
+                         what config.toml held before it
     .usage/<id>.json     the last reading of an account's limits
+    .sessions.json       the Codex sessions a switch still brings along (sessions.py), .sessions.lock its lock,
+                         .sessions.log what the background follower of a switch by hand did
     .lock                the lock every command takes
 """
 

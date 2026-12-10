@@ -209,6 +209,10 @@ def run(words: list[str], options: dict[str, Any], as_json: bool) -> dict[str, A
         _expect(words, 1, "refresh")
         return _locked(ops.refresh)
     if verb == "watch":
+        if rest == ["sessions"]:
+            # Started by a switch by hand, in the background: never under the store's lock, which it would hold for
+            # as long as a session in tmux makes it wait.
+            return ops.follow_switch(Store())
         _expect(words, 1, "watch")
         return _locked(ops.watch)
     if verb == "login":
