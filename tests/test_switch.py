@@ -9,8 +9,9 @@ import stat
 import subprocess
 import time
 import unittest
+from pathlib import Path
 
-from support import Rig, api_key, chatgpt
+from support import AppServer, Rig, api_key, chatgpt
 
 GATEWAY_CONFIG = """model = "gpt-5-codex"
 model_provider = "gateway"
@@ -162,6 +163,73 @@ class Switching(Rig):
         self.call("use", "ana")
         time.sleep(0.5)
         self.assertNotIn(["app-server", "daemon", "restart"], self.calls())
+
+    def serve(self, account: dict | None) -> AppServer:
+        """The app server runs, on *account*, as it started, and answers account/read."""
+        (self.fake / "daemon").touch()
+        if account is not None:
+            (self.fake / "server-account").write_text(json.dumps(account))
+        server = AppServer(self.fake)
+        self.addCleanup(server.close)
+        return server
+
+    def test_the_watch_restarts_an_app_server_left_on_another_account(self):
+        server = self.serve({"type": "chatgpt", "email": "ana@example.com", "account_id": "acct-ana"})
+        answer = self.call("watch")
+        self.assertFalse(answer["changed"])
+        self.assertIn("account/read", server.methods)
+        self.assertTrue((self.fake / "restarted").exists(), "the watch waits for the restart")
+        self.assertIn("Codex's app server ran on another account than the one in use: it restarted to take it.",
+                      answer["notes"])
+        self.assertEqual(json.loads((self.fake / "server-account").read_text())["account_id"], "acct-bob")
+        self.call("watch")
+        self.assertEqual(self.calls().count(["app-server", "daemon", "restart"]), 1, "once on the right account")
+
+    def test_the_e_mail_tells_the_account_when_the_server_gives_no_account_id(self):
+        self.serve({"type": "chatgpt", "email": "ANA@example.com", "account_id": None})
+        self.call("watch")
+        self.assertIn(["app-server", "daemon", "restart"], self.calls())
+
+    def test_an_app_server_on_the_account_in_use_is_left_alone(self):
+        server = self.serve({"type": "chatgpt", "email": "bob@example.com", "account_id": "acct-bob"})
+        self.assertEqual(self.call("watch")["notes"], [])
+        self.assertIn("account/read", server.methods)
+        self.assertNotIn(["app-server", "daemon", "restart"], self.calls())
+
+    def test_an_app_server_signed_out_or_on_an_api_key_restarts_for_a_sign_in(self):
+        self.serve(None)
+        self.call("watch")
+        self.assertIn(["app-server", "daemon", "restart"], self.calls())
+        (self.fake / "calls").unlink()
+        (self.fake / "server-account").write_text(json.dumps({"type": "apiKey"}))
+        self.call("watch")
+        self.assertIn(["app-server", "daemon", "restart"], self.calls())
+
+    def test_an_app_server_that_cannot_be_asked_is_left_alone(self):
+        (self.fake / "daemon").touch()
+        self.call("watch")
+        self.assertNotIn(["app-server", "daemon", "restart"], self.calls())
+
+    def test_two_api_keys_look_the_same_to_the_app_server(self):
+        self.set_live(api_key("sk-proj-cikey00000000000000"))
+        self.serve({"type": "apiKey"})
+        self.call("watch")
+        self.assertNotIn(["app-server", "daemon", "restart"], self.calls())
+
+    def test_the_restart_runs_in_a_scope_of_its_own_of_the_users_systemd(self):
+        bindir = Path(self.env["PATH"].split(":")[0])
+        (bindir / "systemctl").write_text("#!/bin/sh\nexit 0\n")
+        (bindir / "systemd-run").write_text(
+            f"#!/bin/sh\necho \"$*\" >>{self.fake}/systemd-run\n"
+            "while [ \"$1\" != -- ]; do shift; done\nshift\nexec \"$@\"\n")
+        for name in ("systemctl", "systemd-run"):
+            (bindir / name).chmod(0o755)
+        (self.fake / "daemon").touch()
+        self.call("use", "ana", env={"CODEX_SWITCH_NO_TIMERS": ""})
+        self.wait_for(lambda: (self.fake / "restarted").exists())
+        scope = (self.fake / "systemd-run").read_text()
+        self.assertTrue(scope.startswith("--user --scope "), scope)
+        self.assertTrue(scope.rstrip().endswith("app-server daemon restart"), scope)
 
     def test_codex_writing_its_login_holds_the_switch(self):
         (self.codex_home / "auth.json.lock").touch()
@@ -502,6 +570,15 @@ class Rotation(Rig):
         self.assertEqual((listed["ana"]["room"], listed["ana"]["state"]), (False, "no-room"))
         self.assertEqual(listed["ana"]["words"], "5-hour limit reached")
         self.assertIsNotNone(listed["ana"]["until"])
+
+    def test_a_move_of_the_watch_waits_for_the_app_server_to_restart(self):
+        (self.fake / "daemon").touch()
+        self.call("auto", "on")
+        self.vendor.windows("access-ana-1", 100, 40)
+        answer = self.call("watch", env=self.later())
+        self.assertTrue(answer["changed"], answer)
+        self.assertTrue((self.fake / "restarted").exists(), "restarted before the watch returned")
+        self.assertIn("Codex's app server restarted to take it.", answer["notes"])
 
     def test_without_the_5_hour_limit_only_the_week_counts(self):
         self.call("auto", "on")

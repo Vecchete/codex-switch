@@ -152,9 +152,13 @@ def listing(store: Store, *, group: str | None, all_groups: bool, refresh: bool)
 # Switching -------------------------------------------------------------------------------------------------------
 
 
-def _after_switch(notes: list[str]) -> None:
-    if daemon.restart_app_server():
+def _after_switch(notes: list[str], *, wait: bool = False) -> None:
+    """Restarts Codex's app server for the new login: in the background for a person, while the watch waits for
+    it, since its timer's service ends the moment it returns."""
+    if not wait and daemon.restart_app_server():
         notes.append("Codex's app server restarts to take it.")
+    elif wait and daemon.restart_app_server(wait=True):
+        notes.append("Codex's app server restarted to take it.")
     running = daemon.running_sessions()
     if running:
         notes.append(f"{len(running)} Codex session{'s' if len(running) > 1 else ''} running started on the "
@@ -499,8 +503,18 @@ def auto(store: Store, *, group: str | None, setting: str, value: bool | None) -
 
 
 def watch(store: Store) -> dict[str, Any]:
-    """One look at the active group: with rotation on and no room left on the account in use, the best one."""
+    """One look at the active group: with rotation on and no room left on the account in use, the best one. Then
+    Codex's app server, when it runs on another account than the one in use."""
     notes = live.sync(store)
+    result = _rotate(store, notes)
+    if not result["changed"]:
+        healed = daemon.heal(live.read())
+        if healed:
+            notes.append(healed)
+    return result
+
+
+def _rotate(store: Store, notes: list[str]) -> dict[str, Any]:
     state = store.state()
     name = state["active_group"]
     group = store.group(state, name)
@@ -524,7 +538,7 @@ def watch(store: Store) -> dict[str, Any]:
     group["held"] = None
     store.save_state(state)
     left = f"{current['name']} has no room left: " if current is not None else ""
-    _after_switch(notes)
+    _after_switch(notes, wait=True)
     return {"changed": True, "message": f"{left}Codex uses {chosen['name']} from its next session.",
             "notes": notes}
 

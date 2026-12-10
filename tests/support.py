@@ -5,10 +5,13 @@ from __future__ import annotations
 
 import base64
 import fcntl
+import hashlib
 import http.server
 import json
 import os
 import shutil
+import socket
+import struct
 import subprocess
 import sys
 import tempfile
@@ -122,6 +125,95 @@ class Vendor:
             "primary_window": {"used_percent": five_hour, "limit_window_seconds": 18000, "reset_at": now + reset_in},
             "secondary_window": {"used_percent": week, "limit_window_seconds": 604800,
                                  "reset_at": now + 5 * reset_in}}}
+
+
+class AppServer:
+    """A stand-in for Codex's background app server where fake_codex.py says it listens: JSON-RPC over a WebSocket
+    on a Unix socket, account/read answering the account written in `server-account`. It pings before its first
+    answer, sends a notification before each, and splits each answer in two frames, as a real server may."""
+
+    def __init__(self, state: Path) -> None:
+        self.state = state
+        self.path = state / "app-server.sock"
+        self.methods: list[str] = []
+        self.listener = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+        self.listener.bind(str(self.path))
+        self.listener.listen(8)
+        threading.Thread(target=self._serve, daemon=True).start()
+
+    def close(self) -> None:
+        self.listener.close()
+        self.path.unlink(missing_ok=True)
+
+    def _serve(self) -> None:
+        while True:
+            try:
+                conn, _ = self.listener.accept()
+            except OSError:
+                return
+            threading.Thread(target=self._one, args=(conn,), daemon=True).start()
+
+    def _account(self) -> dict[str, Any]:
+        try:
+            held = json.loads((self.state / "server-account").read_text())
+        except (OSError, ValueError):
+            return {"account": None, "requiresOpenaiAuth": True, "userId": None, "workspaceRouting": None}
+        if held.get("type") != "chatgpt":
+            return {"account": {"type": held.get("type")}, "requiresOpenaiAuth": True, "userId": None,
+                    "workspaceRouting": None}
+        return {"account": {"type": "chatgpt", "email": held["email"], "planType": "plus"},
+                "requiresOpenaiAuth": True, "userId": f"user-{held['email'].split('@')[0]}",
+                "workspaceRouting": {"chatgptAccountId": held.get("account_id")}}
+
+    def _one(self, conn: socket.socket) -> None:
+        with conn:
+            conn.settimeout(10)
+            data = b""
+            while b"\r\n\r\n" not in data:
+                chunk = conn.recv(4096)
+                if not chunk:
+                    return
+                data += chunk
+            head, data = data.split(b"\r\n\r\n", 1)
+            key = next(line.split(b":", 1)[1].strip() for line in head.split(b"\r\n")
+                       if line.lower().startswith(b"sec-websocket-key:"))
+            accept = base64.b64encode(hashlib.sha1(key + b"258EAFA5-E914-47DA-95CA-C5AB0DC85B11").digest())
+            conn.sendall(b"HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n"
+                         b"Sec-WebSocket-Accept: " + accept + b"\r\n\r\n")
+            pinged = False
+            while True:
+                while len(data) < 2:
+                    chunk = conn.recv(65536)
+                    if not chunk:
+                        return
+                    data += chunk
+                size, offset = data[1] & 0x7F, 2
+                if size == 126:
+                    size, offset = struct.unpack("!H", data[2:4])[0], 4
+                while len(data) < offset + 4 + size:
+                    data += conn.recv(65536)
+                mask, payload = data[offset:offset + 4], data[offset + 4:offset + 4 + size]
+                opcode, data = data[0] & 0x0F, data[offset + 4 + size:]
+                if opcode == 0x8:
+                    return
+                if opcode != 0x1:
+                    continue
+                message = json.loads(bytes(byte ^ mask[index % 4] for index, byte in enumerate(payload)))
+                self.methods.append(message.get("method"))
+                if "id" not in message:
+                    continue
+                if not pinged:
+                    conn.sendall(b"\x89\x02hi")
+                    pinged = True
+                result = ({"userAgent": "codex/0.174.0"} if message["method"] == "initialize" else
+                          self._account() if message["method"] == "account/read" else {})
+                note = json.dumps({"method": "account/updated", "params": {}}).encode()
+                answer = json.dumps({"id": message["id"], "result": result}).encode()
+                half = len(answer) // 2
+                for first, chunk in ((0x81, note), (0x01, answer[:half]), (0x80, answer[half:])):
+                    size_bytes = (bytes([len(chunk)]) if len(chunk) < 126 else
+                                  bytes([126]) + struct.pack("!H", len(chunk)))
+                    conn.sendall(bytes([first]) + size_bytes + chunk)
 
 
 class Rig(unittest.TestCase):

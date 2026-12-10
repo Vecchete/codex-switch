@@ -129,7 +129,10 @@ asks for it, and `printf '%s\n' "$KEY" | codex-switch add --method api-key --nam
 - For a gateway key with a provider entry, the `experimental_bearer_token` line of that entry in `config.toml`.
   The entry's other lines are yours. `model_provider` and the model names are yours too, unless the key carries
   a model: see [Gateway keys](#gateway-keys).
-- Codex's background app server restarts, when it runs, to take the new login.
+- Codex's background app server restarts, when it runs, to take the new login. Rotation's watch waits for the
+  restart, which runs in a scope of its own of your systemd when one runs, so that the end of the timer's service
+  does not end it. At each look the watch also asks the app server which account it runs with, and restarts it
+  when that is not the account in use, as a restart that did not happen leaves it.
 
 Both files are written aside, then renamed in place, under Codex's own locks (`auth.lock` and `auth.json.lock`),
 so a Codex that renews its tokens at that moment waits, and never writes its login over the switch.
@@ -180,11 +183,12 @@ held until that account has no room either.
 
 ## Running Codex sessions
 
-Codex keeps its login in memory. A session that runs keeps the account it started on until it renews its token,
-then stops with "Your access token could not be refreshed because you have since logged out or signed in to
-another account": restart it, or `codex resume` to go on with its conversation. A switch tells you how many
-sessions run. Rotation switches when the account in use has no room left, when those sessions are stopped by the
-limit anyway.
+Codex keeps its login in memory. A session of the Codex command line that runs on Codex's background app server
+reconnects by itself when the app server restarts, and its next message goes out on the new account. A session
+that runs alone keeps the account it started on until it renews its token, then stops with "Your access token
+could not be refreshed because you have since logged out or signed in to another account": restart it, or
+`codex resume` to go on with its conversation. A switch tells you how many sessions run. Rotation switches when
+the account in use has no room left, when those sessions are stopped by the limit anyway.
 
 ## Your data
 
@@ -202,7 +206,8 @@ call, 75 busy. `codex-switch protocol --json` says what it speaks. Sign-ins for 
 
 ## Limitations
 
-- A running Codex session keeps its account until its next token renewal: see above.
+- A Codex session that runs alone, not on the app server, keeps its account until its next token renewal: see
+  above.
 - The credit of an OpenAI API key cannot be read.
 - Rotation looks every 5 minutes; it does not move a request that already met a limit.
 - ChatGPT's device code sign-in must be allowed for the account.

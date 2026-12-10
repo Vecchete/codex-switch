@@ -4,7 +4,10 @@
 FAKE_CODEX_DIR holds its record (`calls`), and what the test decides:
     approve        the e-mail the device sign-in ends as, written by the test once it saw the code
     deny           the device sign-in fails
-    daemon         the app server runs (`app-server daemon version` answers running)
+    daemon         the app server runs (`app-server daemon version` answers running, with app-server.sock)
+
+Its restart takes FAKE_CODEX_RESTART_SECONDS (0.5), then writes `restarted`, and the account of auth.json in
+`server-account`, which the stand-in app server of the tests answers to account/read.
 """
 
 import base64
@@ -64,11 +67,22 @@ def main(argv: list[str]) -> int:
         return 1
     if argv[:3] == ["app-server", "daemon", "version"]:
         if (STATE / "daemon").exists():
-            print(json.dumps({"status": "running", "version": "0.174.0"}))
+            print(json.dumps({"status": "running", "version": "0.174.0",
+                              "socketPath": str(STATE / "app-server.sock")}))
             return 0
         print("Error: failed to connect to app-server-control.sock", file=sys.stderr)
         return 1
     if argv[:3] == ["app-server", "daemon", "restart"]:
+        time.sleep(float(os.environ.get("FAKE_CODEX_RESTART_SECONDS", "0.5")))
+        try:
+            tokens = json.loads((HOME / "auth.json").read_text()).get("tokens") or {}
+            body = tokens["id_token"].split(".")[1]
+            claims = json.loads(base64.urlsafe_b64decode(body + "=" * (-len(body) % 4)))
+            account = {"type": "chatgpt", "email": claims["email"], "account_id": tokens["account_id"]}
+        except (OSError, ValueError, KeyError, IndexError, AttributeError):
+            account = {"type": "apiKey"}
+        (STATE / "server-account").write_text(json.dumps(account))
+        (STATE / "restarted").touch()
         return 0
     if argv[:2] == ["login", "status"]:
         try:
