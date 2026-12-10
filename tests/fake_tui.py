@@ -3,11 +3,14 @@
 
 It holds its rollout open, as Codex holds the rollout of the thread it runs, draws Codex's composer (the prompt mark,
 then the dim placeholder with the cursor right after the mark, or a draft), and reads keys in raw mode. As Codex 0.175
-does, Ctrl+D quits at once while nothing is typed, and does nothing over a draft. With --double it asks for Ctrl+D
-twice within a second, showing "ctrl + d again to quit" after the first, as Codex did for a while. Every key it reads
-goes to FAKE_CODEX_DIR/keys-<pid>.
+does, Ctrl+D quits at once while nothing is typed. Over a draft it deletes the character after the cursor, none here,
+where the cursor is at the draft's end. With --double it asks for Ctrl+D twice within a second, showing "ctrl + d
+again to quit" after the first, as Codex did for a while. With --cooked it leaves the terminal as it found it, as no
+Codex does. With --linger it ends only once FAKE_CODEX_DIR/go-<pid> exists, after it stopped reading keys and wrote
+FAKE_CODEX_DIR/quitting-<pid>, for a test to type at the shell before the shell has the terminal back. Every key it
+reads goes to FAKE_CODEX_DIR/keys-<pid>.
 
-Usage: fake_tui.py ROLLOUT [--draft] [--double]
+Usage: fake_tui.py ROLLOUT [--draft] [--double] [--cooked] [--linger] [--no-daemon]
 """
 
 import os
@@ -30,7 +33,8 @@ def main(argv: list[str]) -> int:
     keys = Path(os.environ["FAKE_CODEX_DIR"]) / f"keys-{os.getpid()}"
     terminal = sys.stdin.fileno()
     saved = termios.tcgetattr(terminal)
-    tty.setraw(terminal)
+    if "--cooked" not in argv[1:]:
+        tty.setraw(terminal)
     try:
         # The composer on the first row, the cursor at its end: column 3 after the mark and its space.
         sys.stdout.write("\x1b[2J\x1b[H" + (DRAFT if draft else EMPTY) + ("" if draft else "\x1b[1;3H"))
@@ -49,6 +53,12 @@ def main(argv: list[str]) -> int:
             armed = time.monotonic()
             sys.stdout.write(HINT)
             sys.stdout.flush()
+        if "--linger" in argv[1:]:
+            folder = Path(os.environ["FAKE_CODEX_DIR"])
+            (folder / f"quitting-{os.getpid()}").touch()
+            end = time.monotonic() + 10
+            while not (folder / f"go-{os.getpid()}").exists() and time.monotonic() < end:
+                time.sleep(0.02)
     finally:
         termios.tcsetattr(terminal, termios.TCSADRAIN, saved)
     sys.stdout.write("\r\nTo continue this session, run codex resume\r\n")

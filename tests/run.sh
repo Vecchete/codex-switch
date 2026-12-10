@@ -2,6 +2,7 @@
 # Runs the suites in throwaway containers, one per system, against the files of this checkout.
 # Usage: tests/run.sh [SYSTEM...] [-- SUITE ARGUMENTS]   SYSTEM: 22.04 24.04 26.04 debian-12 debian-13 (default all)
 # A suite argument picks tests, as unittest takes them: tests/run.sh 24.04 -- test_switch.Rotation
+# test_remote_keys, the service of root, runs a second time as root with the capabilities the service has.
 set -u
 TESTS=$(dirname "$(readlink -f "$0")")
 ROOT=$(dirname "$TESTS")
@@ -32,6 +33,18 @@ for system in "${systems[@]}"; do
         bash -c 'cp -r /src /home/tester/codex-switch && cd /home/tester/codex-switch/tests && python3 -m unittest "$@"' \
         run "${@:-discover}"; then
         failed+=("$system")
+    fi
+    roots=()
+    for suite in "${@:-test_remote_keys}"; do
+        case $suite in test_remote_keys*) roots+=("$suite") ;; esac
+    done
+    [ ${#roots[@]} -gt 0 ] || continue
+    printf '== %s, as root\n' "$system"
+    if ! docker run --rm --user root --cap-add SYS_ADMIN --cap-add SYS_PTRACE -v "$ROOT:/src:ro" \
+        -e PYTHONDONTWRITEBYTECODE=1 "$image" \
+        bash -c 'cp -r /src /tmp/codex-switch && cd /tmp/codex-switch/tests && python3 -m unittest "$@"' \
+        run "${roots[@]}"; then
+        failed+=("$system as root")
     fi
 done
 if [ ${#failed[@]} -gt 0 ]; then

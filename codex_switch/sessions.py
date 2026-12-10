@@ -5,24 +5,31 @@ which holds the rollout of each thread it runs, or alone, holding the rollout of
 --no-daemon, a setting given on its command line (-c), a profile and a few more. A switch restarts the app server
 (daemon.py): the sessions on it reconnect and resume their threads, and a thread whose last turn a usage limit
 stopped goes on with a message queued for it on the app server (`codex queue`). A session that runs alone keeps the
-previous account until it ends. In tmux it is ended and resumed in its pane once it waits with nothing typed: Ctrl+D
-twice, which Codex takes for quit only then, then `codex resume` typed at its shell, with that message when a limit
-stopped it, or run in its pane when Codex was the pane's own program. Outside tmux only root can press a key in a
-terminal (TIOCSTI, Linux 6.2 and later), so such a session is left, and the switch says so.
+previous account until it ends, so once its last turn ended and it waits, it is ended with Ctrl+D, which Codex takes
+for quit at its empty composer and for a delete of the character after the cursor over a draft, and resumed with
+`codex resume`, with that message when a limit stopped it: typed at its shell, after Ctrl+U, which empties what was
+typed there meanwhile, or run in its pane when Codex was the pane's own program. In tmux that happens once the pane
+shows the composer empty, and a Codex that asks for Ctrl+D twice gets the second press while it says so. Outside tmux
+only root can put a key in a terminal (TIOCSTI, Linux 6.2 and later): the codex-switch-remote service does it there
+when it is installed (share/root/remote-keys.py), blind to the screen, so a session that did not end on its Ctrl+D gets
+no other until its rollout changed. Without the service such a session is left, and the switch says so.
 
 What a switch leaves to do is kept in the store, so that a later look finishes it: .sessions.json holds the threads
-the app server ran at the switch whose last turn a limit stopped, until each got its message, an hour at most, and
-the threads that got one.
+the app server ran at the switch whose last turn a limit stopped, until each got its message, an hour at most, the
+threads that got one, and what the service answered for a session outside tmux that it did not bring back.
 """
 
 from __future__ import annotations
 
+import base64
 import datetime
 import json
 import os
 import re
 import shlex
 import shutil
+import socket
+import stat
 import subprocess
 import sys
 import time
@@ -45,6 +52,8 @@ NOT_SESSIONS = frozenset({"exec", "e", "review", "app-server", "exec-server", "m
                           "archive", "delete", "unarchive", "migrate-rollouts", "migrate-nfs-db", "features", "help",
                           "agents", "cloud", "apply", "a"})
 SHELLS = frozenset({"bash", "zsh", "fish", "sh", "dash", "ash", "ksh", "mksh", "tcsh", "csh", "yash"})
+#: The socket of the codex-switch-remote service, which puts the keys in a terminal outside tmux.
+REMOTE = "/run/codex-switch-remote.sock"
 #: Codex's composer: its mark and a space, then what is typed, or a dim placeholder while nothing is.
 PROMPT = "› "
 QUIET = 10.0
@@ -242,8 +251,8 @@ def _tmux_of(pid: int) -> tuple[str, str] | None:
 
 def lone_sessions() -> list[dict[str, Any]]:
     """This user's Codex programs that run a thread themselves, not on the app server: each one's pid, words, when it
-    started, its thread (a sub-agent's left out), whether it is an interactive session on a terminal, and its tmux
-    pane."""
+    started (and in clock ticks since boot, as /proc says it), its thread (a sub-agent's left out), whether it is an
+    interactive session on a terminal, and its tmux pane."""
     found = []
     for pid, words in daemon.codex_programs():
         rollouts = held(pid)
@@ -251,7 +260,9 @@ def lone_sessions() -> list[dict[str, Any]]:
             continue
         threads = [thread for thread in map(thread_of, rollouts) if thread]
         terminal = _terminal(pid)
+        fields = _stat(pid)
         found.append({"pid": pid, "argv": words, "start": started(pid), "tty": terminal,
+                      "ticks": fields[19] if len(fields) > 19 else None,
                       "thread": next((thread for thread in threads if not thread["subagent"]), None),
                       "interactive": terminal is not None and not NOT_SESSIONS.intersection(words[1:]),
                       "tmux": _tmux_of(pid)})
@@ -313,7 +324,7 @@ def log(line: str) -> None:
 def _load() -> dict[str, dict[str, Any]]:
     found = files.read_json(files.store_dir() / _STATE)
     found = found if isinstance(found, dict) else {}
-    return {key: found[key] if isinstance(found.get(key), dict) else {} for key in ("pending", "carried")}
+    return {key: found[key] if isinstance(found.get(key), dict) else {} for key in ("pending", "carried", "pressed")}
 
 
 def _change(change: Callable[[dict[str, dict[str, Any]]], None]) -> None:
@@ -323,8 +334,9 @@ def _change(change: Callable[[dict[str, dict[str, Any]]], None]) -> None:
         moment = now()
         state["pending"] = {key: value for key, value in state["pending"].items()
                             if moment - float(value.get("at") or 0) < KEEP}
-        state["carried"] = {key: value for key, value in state["carried"].items()
-                            if moment - float(value.get("at") or 0) < 7 * 86400}
+        for kept in ("carried", "pressed"):
+            state[kept] = {key: value for key, value in state[kept].items()
+                           if moment - float(value.get("at") or 0) < 7 * 86400}
         files.ensure_dir(files.store_dir())
         files.write_json(files.store_dir() / _STATE, state)
 
@@ -451,13 +463,21 @@ def composer_empty(line: str, cursor: int) -> bool:
     return True
 
 
-def _waits(session: dict[str, Any], thread: dict[str, Any], pane: dict[str, Any], socket: str) -> bool:
-    """True while the session waits for the person with nothing typed, in a pane out of copy mode."""
-    if pane["mode"] or not _foreground(session["pid"]):
-        return False
+def _quiet(thread: dict[str, Any]) -> bool:
+    """True when the thread's last turn ended and nothing was written to its rollout for QUIET seconds."""
     if thread["turn"] == "running" or (thread["turn"] is None and not thread["whole"]):
         return False
-    if time.time() - float(thread["written_at"] or 0) < QUIET:
+    return time.time() - float(thread["written_at"] or 0) >= QUIET
+
+
+def _carried(thread: dict[str, Any], switched_at: float) -> bool:
+    """True when a limit stopped the thread's last turn before the switch: it goes on with CARRY_ON."""
+    return thread["turn"] == "limited" and (thread["stopped_at"] or 0) <= switched_at
+
+
+def _waits(session: dict[str, Any], thread: dict[str, Any], pane: dict[str, Any], socket: str) -> bool:
+    """True while the session waits for the person with nothing typed, in a pane out of copy mode."""
+    if pane["mode"] or not _foreground(session["pid"]) or not _quiet(thread):
         return False
     line = _tmux(socket, "capture-pane", "-p", "-e", "-t", pane_id(session), "-S", str(pane["y"]), "-E",
                  str(pane["y"]))
@@ -489,7 +509,7 @@ def resume_words(session: dict[str, Any], thread: dict[str, Any], *, folder: str
     if thread["cwd"] and folder is not None and os.path.realpath(thread["cwd"]) != os.path.realpath(folder):
         words += ["-C", thread["cwd"]]
     words.append(thread["id"])
-    if thread["turn"] == "limited" and (thread["stopped_at"] or 0) <= switched_at:
+    if _carried(thread, switched_at):
         words.append(CARRY_ON.replace("\n", " "))
     return words
 
@@ -534,7 +554,7 @@ def bring_back(session: dict[str, Any], switched_at: float) -> str:
         if own:
             _tmux(socket, "set-option", "-p", "-u", "-t", pane, "remain-on-exit")
         return "later"
-    carried = thread["turn"] == "limited" and (thread["stopped_at"] or 0) <= switched_at
+    carried = _carried(thread, switched_at)
     if own:
         _wait(lambda: bool((_pane(socket, pane) or {}).get("dead")), 2.0)
         folder = thread["cwd"] if thread["cwd"] and os.path.isdir(thread["cwd"]) else shown["path"]
@@ -551,7 +571,9 @@ def bring_back(session: dict[str, Any], switched_at: float) -> str:
             return "left"
         words = resume_words(session, thread, folder=now_shown["path"], switched_at=switched_at,
                              program=_codex_for(now_shown["pid"]))
-        done = _tmux(socket, "send-keys", "-t", pane, "-l", shlex.join(words)) is not None
+        # Ctrl+U first: what was typed at the shell meanwhile would run as part of the line.
+        done = _tmux(socket, "send-keys", "-t", pane, "C-u") is not None
+        done = done and _tmux(socket, "send-keys", "-t", pane, "-l", shlex.join(words)) is not None
         time.sleep(0.2)
         done = done and _tmux(socket, "send-keys", "-t", pane, "Enter") is not None
     log(f"restart {thread['id']} in {pane}: {'resumed' if done else 'not resumed'}")
@@ -563,33 +585,152 @@ def bring_back(session: dict[str, Any], switched_at: float) -> str:
     return "done" if done else "left"
 
 
+# Sessions that run alone, outside tmux ------------------------------------------------------------------------------
+
+
+def _remote_socket() -> str:
+    return os.environ.get("CODEX_SWITCH_REMOTE_SOCKET") or REMOTE
+
+
+def remote_installed() -> bool:
+    """True when the codex-switch-remote service listens: root's, installed with `sudo ./install.sh --root`."""
+    try:
+        return stat.S_ISSOCK(os.stat(_remote_socket()).st_mode)
+    except OSError:
+        return False
+
+
+def _shell_of(session: dict[str, Any]) -> int | None:
+    """The shell a session outside tmux runs under, which takes its terminal back once Codex ended: the leader of the
+    terminal's session, a shell of this user that runs Codex as a job of its own. None when there is none, as for a
+    Codex that is its terminal's own program."""
+    fields = _stat(session["pid"])
+    if len(fields) < 5 or fields[4] == "0":
+        return None
+    leader = int(fields[3])
+    shell = _stat(leader)
+    if leader == session["pid"] or len(shell) < 5 or shell[3] != fields[3] or shell[4] != fields[4] \
+            or shell[2] == fields[2]:
+        return None
+    try:
+        if Path(f"/proc/{leader}").stat().st_uid != os.getuid():
+            return None
+        name = Path(f"/proc/{leader}/comm").read_text(encoding="utf-8", errors="replace").strip()
+    except OSError:
+        return None
+    return leader if name in SHELLS else None
+
+
+def _program_of(session: dict[str, Any]) -> str | None:
+    """What the session's shell finds Codex by: `codex` when the PATH it gave the session's job finds it, else the
+    program the session runs. None when that program was replaced since it started."""
+    fields = _stat(session["pid"])
+    job = int(fields[2]) if len(fields) > 2 and fields[2].isdigit() else session["pid"]
+    path = _environ(job).get("PATH") or _environ(session["pid"]).get("PATH")
+    if path and shutil.which("codex", path=path):
+        return "codex"
+    try:
+        runs = os.readlink(f"/proc/{session['pid']}/exe")
+    except OSError:
+        return None
+    return None if runs.endswith(" (deleted)") else runs
+
+
+def _ask_remote(request: str) -> str:
+    """The codex-switch-remote service's answer to *request*, "refused service" when it cannot be asked. It answers
+    once it is done: 25 seconds at most."""
+    try:
+        with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as connection:
+            connection.settimeout(60)
+            connection.connect(_remote_socket())
+            connection.sendall(request.encode() + b"\n")
+            answer = connection.makefile("rb").readline(200)
+    except OSError:
+        return "refused service"
+    return answer.decode("ascii", "replace").strip() or "refused service"
+
+
+def bring_back_outside(session: dict[str, Any], switched_at: float) -> str:
+    """Has the codex-switch-remote service end a session that runs alone outside tmux and resume it at its shell, on
+    the login in use now: "done", "later" while it does not wait, or did not end on the Ctrl+D it got and its rollout
+    did not change since, or "left" when the service refuses it. What the service answered for a turn of the session
+    holds until its rollout changes: it is not asked again meanwhile."""
+    thread = session["thread"]
+    if thread is None or session["ticks"] is None:
+        return "left"
+    if not _foreground(session["pid"]) or not _quiet(thread):
+        return "later"
+    key = f"{session['pid']}-{session['ticks']}"
+    # Blind to the screen: a Ctrl+D Codex did not end on fell on a draft. Another waits for the person's next move.
+    answered = _load()["pressed"].get(key, {})
+    if answered.get("written_at") == thread["written_at"]:
+        return "later" if answered.get("answer", "later") == "later" else "left"
+    program = _program_of(session)
+    if program is None:
+        log(f"restart {thread['id']} outside tmux: the program it runs was replaced since it started")
+        return "left"
+    carried = _carried(thread, switched_at)
+    answer = _ask_remote(f"resume {session['pid']} {session['ticks']} {thread['id']} {'c' if carried else '-'} "
+                         f"{base64.b64encode(program.encode()).decode()}")
+    log(f"restart {thread['id']} outside tmux: {answer}")
+    # What may be otherwise a moment later is asked again: a refusal of that moment, or no service to ask.
+    passing = answer in ("resumed", "refused again", "refused foreground", "refused service")
+    try:
+        if answer == "resumed" and carried:
+            _change(lambda state: state["carried"].update({thread["id"]: {"turn": thread["turn_id"], "at": now()}}))
+        elif not passing:
+            _change(lambda state: state["pressed"].update(
+                {key: {"written_at": thread["written_at"], "answer": answer, "at": now()}}))
+    except files.Busy:
+        pass
+    if answer == "resumed":
+        return "done"
+    return "later" if answer in ("later", "refused again", "refused foreground") else "left"
+
+
 # Following a switch ----------------------------------------------------------------------------------------------
+
+
+def _reachable(session: dict[str, Any], in_tmux: bool, remote: bool) -> bool:
+    """True for a session that can be brought along: an interactive one, in tmux, or outside it under its shell with
+    the codex-switch-remote service there."""
+    if not session["interactive"]:
+        return False
+    if session["tmux"] and in_tmux:
+        return True
+    return remote and _shell_of(session) is not None
 
 
 def _bring_back_all(switched_at: float) -> tuple[int, int]:
     """Each session that runs alone and started before the switch: brought back when it can be. Returns how many
-    wait for a better moment, and how many nothing can reach (outside tmux, or not a session)."""
+    wait for a better moment, and how many nothing can reach (outside tmux without the codex-switch-remote service, or
+    not a session)."""
     waiting = left = 0
-    reachable = shutil.which("tmux", path=daemon.search_path()) is not None
+    in_tmux = shutil.which("tmux", path=daemon.search_path()) is not None
+    remote = remote_installed()
     for session in lone_sessions():
         if session["start"] is None or session["start"] >= switched_at:
             continue
-        if not (session["interactive"] and session["tmux"] and reachable):
+        if not _reachable(session, in_tmux, remote):
             left += 1
             continue
-        result = bring_back(session, switched_at)
+        if session["tmux"] and in_tmux:
+            result = bring_back(session, switched_at)
+        else:
+            result = bring_back_outside(session, switched_at)
         waiting += result == "later"
         left += result == "left"
     return waiting, left
 
 
 def unreachable(switched_at: float) -> int:
-    """The sessions that run alone, started before the switch, that nothing can bring along: outside tmux, or not
-    sessions (codex exec)."""
-    reachable = shutil.which("tmux", path=daemon.search_path()) is not None
+    """The sessions that run alone, started before the switch, that nothing can bring along: outside tmux without the
+    codex-switch-remote service, or not sessions (codex exec)."""
+    in_tmux = shutil.which("tmux", path=daemon.search_path()) is not None
+    remote = remote_installed()
     return sum(1 for session in lone_sessions()
                if session["start"] is not None and session["start"] < switched_at
-               and not (session["interactive"] and session["tmux"] and reachable))
+               and not _reachable(session, in_tmux, remote))
 
 
 def _switched_at(store: Store) -> float:

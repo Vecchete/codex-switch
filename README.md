@@ -67,8 +67,8 @@ codex-switch keeps every account signed in and swaps only the login.
 
 - Linux. macOS and Windows are not supported yet.
 - Python 3.8 or later, and Codex, with `codex` in the `PATH`.
-- tmux 3.0 or later, only to bring back a Codex session that runs alone, see
-  [Running Codex sessions](#running-codex-sessions).
+- tmux 3.0 or later, or outside tmux the codex-switch-remote service with systemd, only to bring back a Codex
+  session that runs alone, see [Running Codex sessions](#running-codex-sessions).
 - Codex keeping its login in `auth.json`: `cli_auth_credentials_store` unset or `"file"` in `config.toml`. With
   `"keyring"`, codex-switch says so and changes nothing.
 - A systemd user session for the background timers. Without one, everything else works: rotation then acts when
@@ -90,6 +90,12 @@ cd codex-switch
 
 It installs no system package and needs no root. To update, pull and run it again: it copies only what changed,
 and never touches your accounts. `./install.sh --check` lists what differs and changes nothing.
+
+For the Codex sessions that run alone outside tmux, `sudo ./install.sh --root` installs the codex-switch-remote
+service, root's: its program in `/usr/local/libexec/codex-switch/`, its socket and its service in
+`/etc/systemd/system/`. It needs systemd. [SECURITY.md](SECURITY.md) says what it may do. `./install.sh` says
+when the service differs from the checkout, and only `sudo ./install.sh --root` updates it.
+`sudo ./install.sh --remove-root` takes it out.
 
 ## Quick start
 
@@ -200,17 +206,27 @@ on without a `continue` typed:
 
 Codex runs a session alone with `--no-daemon`, a setting given on its command line (`-c`), a profile and a few more.
 Such a session keeps the account it started on until it renews its token, then stops with "Your access token could
-not be refreshed because you have since logged out or signed in to another account". In tmux, codex-switch brings
-it back in its pane: once the session waits with nothing typed, it presses Ctrl+D twice, which Codex takes for quit
-only then, and types `codex resume` with the session's id at the shell of the pane, with the message above when a
-limit stopped its last turn. When Codex was the pane's own program, the pane runs `codex resume` in its place. A
-session that works, waits on you, holds a draft or sits in a pane scrolled back is left until it waits: the watch
-looks again every 5 minutes, and after a switch by hand codex-switch looks every 10 seconds, an hour at most.
+not be refreshed because you have since logged out or signed in to another account". So codex-switch ends it and
+resumes it once it waits: Ctrl+D, which Codex takes for quit at its empty composer, then `codex resume` with the
+session's id typed at its shell, with the message above when a limit stopped its last turn. Ctrl+U goes first, so
+that what was typed at the shell meanwhile doesn't run with it.
 
-Outside tmux, in another terminal, over SSH or in an editor's terminal, only root can press a key in a terminal
-(Linux 6.2 and later), so a session that runs alone stays on its account there, and the switch says how many: restart
-them, or `codex resume`. Rotation switches when the account in use has no room left, when those sessions are stopped
-by the limit anyway.
+In tmux, codex-switch does that in the session's pane, once the pane shows the composer empty. A Codex that asks
+for Ctrl+D twice gets the second press while it says so. When Codex was the pane's own program, the pane runs
+`codex resume` in its place. A session that works, waits on you, holds a draft or sits in a pane scrolled back is
+left until it waits: the watch looks again every 5 minutes, and after a switch by hand codex-switch looks every 10
+seconds, an hour at most.
+
+Outside tmux, in another terminal, over SSH or in an editor's terminal, only root can put a key in a terminal (Linux
+6.2 and later). The codex-switch-remote service does it there, once `sudo ./install.sh --root` installed it, for a
+session that runs as a job of its shell: Ctrl+D once the session's last turn ended and nothing was written to it for
+10 seconds, and the resume once its shell waits for a command again. It can't see the screen. Over a draft, Ctrl+D
+deletes the character after the cursor, none when the cursor is at the end, and Codex stays: that session gets no
+other Ctrl+D until its thread moves on. [SECURITY.md](SECURITY.md) says what else the service checks first.
+
+Without the service, or when Codex is its terminal's own program with no shell to come back to, a session that runs
+alone outside tmux stays on its account, and the switch says how many: restart them, or `codex resume`. Rotation
+switches when the account in use has no room left, when those sessions are stopped by the limit anyway.
 
 `~/.codex-accounts/.sessions.log` says what was done.
 
@@ -218,9 +234,10 @@ by the limit anyway.
 
 Everything stays in `~/.codex-accounts` (`CODEX_SWITCH_HOME`), readable by you alone: a file per account with its
 login, the groups and settings, the last limits read, and what a switch still has to do for the Codex sessions that
-run. A sign-in runs in a folder of its own there, removed when it ends. codex-switch talks to `auth.openai.com` to
-renew a sign-in, to `chatgpt.com` to read the limits, to `api.openai.com` to check an API key you add, and to your
-gateway. Nothing else leaves the machine.
+run. A sign-in runs in a folder of its own there, removed when it ends. The codex-switch-remote service keeps only
+which sessions it pressed a key in, for an hour, in `/run/codex-switch-remote`, and writes each request to the
+journal. codex-switch talks to `auth.openai.com` to renew a sign-in, to `chatgpt.com` to read the limits, to
+`api.openai.com` to check an API key you add, and to your gateway. Nothing else leaves the machine.
 
 ## For programs
 
@@ -231,7 +248,8 @@ call, 75 busy. `codex-switch protocol --json` says what it speaks. Sign-ins for 
 
 ## Limitations
 
-- A Codex session that runs alone, not on the app server, outside tmux, keeps its account until it ends: see
+- A Codex session that runs alone, not on the app server, outside tmux, keeps its account until it ends, unless the
+  codex-switch-remote service is installed, and that service can't see the screen: see
   [Running Codex sessions](#running-codex-sessions).
 - The credit of an OpenAI API key cannot be read.
 - Rotation looks every 5 minutes; it does not move a request that already met a limit.
@@ -247,12 +265,14 @@ Tested with Codex 0.175.0 on Ubuntu 22.04, 24.04 and 26.04, and Debian 12 and 13
 ./install.sh --remove
 ```
 
-The accounts stay in `~/.codex-accounts`. Remove that folder too to forget them.
+The accounts stay in `~/.codex-accounts`. Remove that folder too to forget them. When you installed the
+codex-switch-remote service, `sudo ./install.sh --remove-root` takes it out.
 
 ## Tests
 
 The suites run in throwaway containers, never on your machine: `tests/run.sh` (all the systems) or
-`tests/run.sh 24.04`. `tests/run-mutants.sh` breaks one guard at a time and checks that a test catches each.
+`tests/run.sh 24.04`. The suite of the codex-switch-remote service runs a second time there, as root with the
+capabilities the service has. `tests/run-mutants.sh` breaks one guard at a time and checks that a test catches each.
 
 ## License
 

@@ -1,8 +1,9 @@
 #!/usr/bin/env python3
 """Breaks one guard at a time and runs the tests that must catch it. A mutant that stays green is a guard no test
-holds. Run it in a test container (tests/run-mutants.sh), never on the machine itself.
+holds. Run it in a test container (tests/run-mutants.sh), never on the machine itself. --root runs the mutants of the
+service of root instead, whose tests run as root with CAP_SYS_ADMIN and CAP_SYS_PTRACE.
 
-Usage: tests/mutants.py [-j JOBS] [NAME...]
+Usage: tests/mutants.py [-j JOBS] [--root] [NAME...]
 """
 
 from __future__ import annotations
@@ -163,8 +164,8 @@ MUTANTS = [
      "    if thread[\"turn\"] == \"running\" or (thread[\"turn\"] is None and not thread[\"whole\"]):",
      "    if thread[\"turn\"] is None and not thread[\"whole\"]:", "test_sessions.Restart"),
     ("restart-a-session-of-the-new-account", "codex_switch/sessions.py",
-     "        if session[\"start\"] is None or session[\"start\"] >= switched_at:\n            continue\n        if not (",
-     "        if session[\"start\"] is None:\n            continue\n        if not (", "test_sessions.Restart"),
+     "        if session[\"start\"] is None or session[\"start\"] >= switched_at:\n            continue\n        if not _reachable(",
+     "        if session[\"start\"] is None:\n            continue\n        if not _reachable(", "test_sessions.Restart"),
     ("resume-in-another-folder", "codex_switch/sessions.py",
      "        words += [\"-C\", thread[\"cwd\"]]\n", "        pass\n", "test_sessions.Restart"),
     ("second-ctrl-d-to-the-shell", "codex_switch/sessions.py",
@@ -175,6 +176,33 @@ MUTANTS = [
      "        pass\n    return _wait(", "test_sessions.Restart"),
     ("resume-without-the-message", "codex_switch/sessions.py",
      "        words.append(CARRY_ON.replace(\"\\n\", \" \"))\n", "        pass\n", "test_sessions.Restart"),
+    ("no-ctrl-u-in-tmux", "codex_switch/sessions.py",
+     "        done = _tmux(socket, \"send-keys\", \"-t\", pane, \"C-u\") is not None\n", "        done = True\n",
+     "test_sessions.Restart"),
+    ("outside-tmux-left-with-the-service", "codex_switch/sessions.py",
+     "    return remote and _shell_of(session) is not None\n", "    return False\n", "test_sessions.Outside"),
+    ("ctrl-d-again-over-a-draft", "codex_switch/sessions.py",
+     "    if answered.get(\"written_at\") == thread[\"written_at\"]:\n", "    if False:\n", "test_sessions.Outside"),
+    ("refused-again-and-again", "codex_switch/sessions.py", "        elif not passing:\n",
+     "        elif answer == \"later\":\n", "test_sessions.Outside"),
+    ("note-counts-sessions-the-service-brings-back", "codex_switch/sessions.py",
+     "               and not _reachable(session, in_tmux, remote))",
+     "               and not _reachable(session, in_tmux, False))", "test_sessions.Outside"),
+    ("service-asked-during-a-turn", "codex_switch/sessions.py",
+     "    if not _foreground(session[\"pid\"]) or not _quiet(thread):\n        return \"later\"\n",
+     "    if not _foreground(session[\"pid\"]):\n        return \"later\"\n", "test_sessions.Outside"),
+    ("message-not-carried-outside-tmux", "codex_switch/sessions.py", "{'c' if carried else '-'}", "-",
+     "test_sessions.Outside"),
+    ("the-program-the-shell-cannot-find", "codex_switch/sessions.py",
+     "    if path and shutil.which(\"codex\", path=path):\n        return \"codex\"\n",
+     "    if True:\n        return \"codex\"\n", "test_sessions.Outside"),
+    ("service-socket-never-started", "install.sh", "    systemctl enable --now codex-switch-remote.socket >/dev/null 2>&1 \\\n",
+     "    true >/dev/null 2>&1 \\\n", "test_install.Root"),
+    ("service-socket-not-restarted", "install.sh", "        systemctl restart codex-switch-remote.socket\n",
+     "        true\n", "test_install.Root"),
+    ("older-service-unsaid", "install.sh",
+     "if root_differs; then\n    printf 'The codex-switch-remote service differs",
+     "if false; then\n    printf 'The codex-switch-remote service differs", "test_install.Root"),
     ("renewal-of-another-account", "codex_switch/signin.py",
      "            if account.get(\"key\") != identity.key:", "            if False:", "test_switch.SignIn"),
     ("two-sign-ins", "codex_switch/signin.py",
@@ -196,13 +224,53 @@ MUTANTS = [
      "        return Identity(\"login\", f\"login:{account_id}\"", "test_switch.CopyBack"),
 ]
 
+# The service of root: each check it makes before a key, and what it types.
+_KEYS, _KEYS_TESTS = "share/root/remote-keys.py", "test_remote_keys.RemoteKeys"
+ROOT_MUTANTS = [(name, _KEYS, old, new, _KEYS_TESTS) for name, old, new in [
+    ("keys-for-another-user", "    if found[\"uids\"] != {uid}:\n        raise Refused(\"user\")",
+     "    if False:\n        raise Refused(\"user\")"),
+    ("keys-for-a-pid-taken-again", "    if found is None or found[\"start\"] != start:\n        raise Refused(\"process\")",
+     "    if found is None:\n        raise Refused(\"process\")"),
+    ("keys-for-another-program", "    if not (found[\"name\"] == \"codex\" or found[\"name\"].startswith(\"codex-\")):",
+     "    if False:"),
+    ("a-thread-the-session-does-not-run", "            if match is None or match.group(1) != thread:",
+     "            if match is None:"),
+    ("a-sub-agents-thread", "        if source is not None and not isinstance(source, str):\n            raise Refused(\"thread\")",
+     "        if False:\n            raise Refused(\"thread\")"),
+    ("any-program-typed",
+     "    if not printable(program) or not (program == \"codex\" or (program == runs and program.startswith(\"/\"))):",
+     "    if not printable(program):"),
+    ("no-job-control", " or shell[\"pgrp\"] == found[\"pgrp\"]:", ":"),
+    ("keys-on-a-terminal-of-another-user", " \\\n                or info.st_uid != uid:", ":"),
+    ("key-in-a-line-mode", "        if termios.tcgetattr(fd)[3] & (termios.ICANON | termios.ECHO):", "        if False:"),
+    ("key-on-a-terminal-of-others", "        if users_on(found[\"tty\"], leader) != {uid}:", "        if False:"),
+    ("key-in-the-background",
+     "        if not in_front(session[\"pid\"], session[\"start\"], terminal, session[\"pgrp\"]):\n"
+     "            raise Refused(\"foreground\")", "        if False:\n            raise Refused(\"foreground\")"),
+    ("a-second-ctrl-d", "        press(fd, CTRL_D)\n",
+     "        press(fd, CTRL_D)\n        time.sleep(0.5)\n        if not gone(session[\"pid\"], session[\"start\"]):\n"
+     "            press(fd, CTRL_D)\n"),
+    ("line-for-a-codex-that-did-not-end",
+     "        if not until(lambda: gone(session[\"pid\"], session[\"start\"]), QUIT):\n            return \"later\"",
+     "        if False:\n            return \"later\""),
+    ("line-before-the-shell-waits", "        if not until(back, BACK, SETTLE) or users_on(", "        if users_on("),
+    ("no-ctrl-u", "\"line\": CTRL_U + shlex.join(words)", "\"line\": shlex.join(words)"),
+    ("resume-in-the-shells-folder", "    words += ([\"-C\", folder] if folder != here else []) + [thread]",
+     "    words += [thread]"),
+    ("resume-without-no-daemon", "([\"--no-daemon\"] if \"--no-daemon\" in argv[1:] else [])", "[]"),
+    ("resume-without-the-message", " + ([CARRY_ON] if carry else [])", ""),
+    ("no-pause-between-requests",
+     "            if os.path.exists(mark) and time.time() - os.stat(mark).st_mtime < AGAIN:", "            if False:"),
+]]
+
 
 def run(mutant: tuple[str, str, str, str, str]) -> tuple[str, bool, str]:
     name, target, old, new, tests = mutant
     work = Path(tempfile.mkdtemp(prefix=f"mutant-{name}-"))
     try:
-        for part in ("bin", "codex_switch", "tests"):
+        for part in ("bin", "codex_switch", "share", "tests"):
             shutil.copytree(ROOT / part, work / part)
+        shutil.copy2(ROOT / "install.sh", work / "install.sh")
         path = work / target
         text = path.read_text()
         if text.count(old) != 1:
@@ -220,9 +288,11 @@ def run(mutant: tuple[str, str, str, str, str]) -> tuple[str, bool, str]:
 def main() -> int:
     parser = argparse.ArgumentParser()
     parser.add_argument("-j", type=int, default=4)
+    parser.add_argument("--root", action="store_true")
     parser.add_argument("names", nargs="*")
     options = parser.parse_args()
-    chosen = [mutant for mutant in MUTANTS if not options.names or mutant[0] in options.names]
+    chosen = [mutant for mutant in (ROOT_MUTANTS if options.root else MUTANTS)
+              if not options.names or mutant[0] in options.names]
     survivors = 0
     with concurrent.futures.ThreadPoolExecutor(max_workers=options.j) as pool:
         for name, killed, why in pool.map(run, chosen):

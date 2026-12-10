@@ -1,0 +1,14 @@
+[Unit]
+Description=codex-switch: brings back the Codex sessions outside tmux after an account switch
+Documentation=https://github.com/Vecchete/codex-switch/blob/main/SECURITY.md
+
+[Socket]
+ListenStream=/run/codex-switch-remote.sock
+# Every user may ask, and each only for a session of their own: the service reads who asks from the socket.
+SocketMode=0666
+Accept=yes
+MaxConnections=16
+RemoveOnStop=yes
+
+[Install]
+WantedBy=sockets.target

@@ -233,8 +233,10 @@ class Rig(unittest.TestCase):
         wrapper.write_text(f"#!/bin/sh\nexec {sys.executable} {ROOT / 'tests' / 'fake_codex.py'} \"$@\"\n")
         wrapper.chmod(0o755)
         self.vendor = Vendor()
+        # CODEX_SWITCH_REMOTE_SOCKET: no service of root but the one a test starts there.
         self.env = {"HOME": str(self.home), "PATH": f"{bindir}:/usr/bin:/bin", "LANG": "C.UTF-8",
                     "FAKE_CODEX_DIR": str(self.fake), "CODEX_SWITCH_NO_TIMERS": "1", "FAKE_CODEX_WAIT": "30",
+                    "CODEX_SWITCH_REMOTE_SOCKET": str(self.base / "remote.sock"),
                     "CODEX_SWITCH_CHATGPT_URL": f"{self.vendor.url}/backend-api",
                     "CODEX_REFRESH_TOKEN_URL_OVERRIDE": f"{self.vendor.url}/oauth/token",
                     "CODEX_SWITCH_OPENAI_URL": f"{self.vendor.url}/v1"}

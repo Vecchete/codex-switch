@@ -1,13 +1,18 @@
 """Running Codex sessions follow a switch: a thread on Codex's app server that a limit stopped goes on through the app
-server's queue, and a session that runs alone comes back in its tmux pane on the new account. Each test runs
-codex-switch in a home of its own, with a tmux server of its own, against stand-ins for Codex and its sessions."""
+server's queue, and a session that runs alone comes back on the new account, in its tmux pane, or outside tmux
+through the codex-switch-remote service. Each test runs codex-switch in a home of its own, with a tmux server of its
+own, against stand-ins for Codex, its sessions and the service."""
 
 from __future__ import annotations
 
+import base64
 import json
 import os
+import shlex
+import socketserver
 import subprocess
 import sys
+import threading
 import time
 import unittest
 import uuid
@@ -27,8 +32,50 @@ LEFT = ("1 Codex session running started on the previous account: each stops at 
 LIMIT = "You've hit your usage limit. Upgrade to Pro, or try again at 6:52 AM."
 
 
+# Runs a program with its standard input as its controlling terminal, as a terminal starts a shell.
+WITH_TERMINAL = ("import fcntl, os, sys, termios; fcntl.ioctl(0, termios.TIOCSCTTY, 0); "
+                 "os.execvp(sys.argv[1], sys.argv[1:])")
+
+
 def stamp(epoch: float) -> str:
     return time.strftime("%Y-%m-%dT%H:%M:%S.000Z", time.gmtime(epoch))
+
+
+def gone(pid: int) -> bool:
+    try:
+        return Path(f"/proc/{pid}/stat").read_text().rpartition(")")[2].split()[0] in ("Z", "X")
+    except OSError:
+        return True
+
+
+class Service(socketserver.ThreadingMixIn, socketserver.UnixStreamServer):
+    """Stands in for the codex-switch-remote service: it keeps each request, and answers ANSWER. With "resumed" it does
+    what the service does, on the terminal the test gave it for the session: Ctrl+D, and once that Codex ended, Ctrl+U
+    and the `codex resume` the request asks for, then Enter."""
+    daemon_threads = True
+
+    def __init__(self, path: Path, answer: str) -> None:
+        self.requests: list[list[str]] = []
+        self.masters: dict[int, int] = {}
+        self.answer = answer
+        super().__init__(str(path), ServiceRequest)
+
+
+class ServiceRequest(socketserver.StreamRequestHandler):
+    def handle(self) -> None:
+        words = self.rfile.readline().decode().split()
+        self.server.requests.append(words)
+        if self.server.answer == "resumed":
+            _verb, pid, _start, thread, carry, program = words
+            master = self.server.masters[int(pid)]
+            os.write(master, b"\x04")
+            end = time.monotonic() + 10
+            while not gone(int(pid)) and time.monotonic() < end:
+                time.sleep(0.05)
+            time.sleep(0.5)
+            line = [base64.b64decode(program).decode(), "resume", thread] + ([TYPED] if carry == "c" else [])
+            os.write(master, b"\x15" + shlex.join(line).encode() + b"\r")
+        self.wfile.write(self.server.answer.encode() + b"\n")
 
 
 class SessionsRig(Rig):
@@ -168,8 +215,50 @@ class SessionsRig(Rig):
         pane = self.pane("bash", "-c", f"exec -a codex {sys.executable} -I {TUI} {path}")
         return pane, self.wait_for(lambda: self.holder(path))
 
+    def service(self, answer: str = "resumed") -> Service:
+        """The codex-switch-remote service, where codex-switch looks for it in the test."""
+        service = Service(Path(self.env["CODEX_SWITCH_REMOTE_SOCKET"]), answer)
+        threading.Thread(target=service.serve_forever, daemon=True).start()
+        self.addCleanup(service.server_close)
+        self.addCleanup(service.shutdown)
+        return service
+
+    def tui_at_shell(self, path: Path, *extra: str, before: str = "") -> tuple[int, int]:
+        """A Codex session that runs alone outside tmux, as the job in front of an interactive bash, whose terminal is
+        the test's: its pid, and the terminal's side the test types on. BEFORE goes before the command, as PATH=..."""
+        master, slave = os.openpty()
+        shell = subprocess.Popen([sys.executable, "-I", "-c", WITH_TERMINAL, "bash", "--norc", "--noprofile", "-i"],
+                                 stdin=slave, stdout=slave, stderr=slave, cwd=self.work, start_new_session=True,
+                                 env={**self.env, "PS1": "$ ", "TERM": "xterm", "HISTFILE": "/dev/null"})
+        os.close(slave)
+
+        def drain() -> None:
+            try:
+                while os.read(master, 65536):
+                    pass
+            except OSError:
+                pass
+
+        threading.Thread(target=drain, daemon=True).start()
+        self.addCleanup(os.close, master)
+        self.addCleanup(shell.wait)
+        self.addCleanup(self.end_session, shell.pid)
+        line = f"{before}bash -c 'exec -a codex {sys.executable} -I {TUI} {path} {' '.join(extra)}'"
+        os.write(master, line.encode() + b"\r")
+        return self.wait_for(lambda: self.holder(path)), master
+
+    @staticmethod
+    def end_session(leader: int) -> None:
+        """Ends every process of the terminal session *leader* leads."""
+        for entry in Path("/proc").iterdir():
+            try:
+                if entry.name.isdigit() and int((entry / "stat").read_text().rpartition(")")[2].split()[3]) == leader:
+                    os.kill(int(entry.name), 9)
+            except (OSError, ValueError, IndexError):
+                continue
+
     def tui_outside(self, path: Path) -> int:
-        """A Codex session that runs alone in a terminal that is not tmux."""
+        """A Codex session that runs alone in a terminal that is not tmux, and has no shell there to come back to."""
         master, slave = os.openpty()
         session = subprocess.Popen(["codex", "-I", str(TUI), str(path)], executable=sys.executable, stdin=slave,
                                    stdout=slave, stderr=slave, env=self.env, start_new_session=True)
@@ -325,6 +414,108 @@ class Restart(SessionsRig):
         self.switch()
         self.wait_for(lambda: ["resume", thread, TYPED] in self.calls())
         self.assertEqual(self.keys(pid), b"\x04")
+
+    def test_what_was_typed_at_the_shell_meanwhile_is_emptied_first(self):
+        thread, path = self.rollout()
+        pane = self.pane()
+        pid = self.tui_in(pane, path, "--linger")
+        quitting, go = self.fake / f"quitting-{pid}", self.fake / f"go-{pid}"
+
+        def type_meanwhile() -> None:
+            for _ in range(2000):
+                if quitting.exists():
+                    self.tmux("send-keys", "-t", pane, "-l", "echo garbage")
+                    go.touch()
+                    return
+                time.sleep(0.01)
+
+        typing = threading.Thread(target=type_meanwhile)
+        typing.start()
+        self.switch()
+        typing.join()
+        self.assertTrue(go.exists(), "the test typed at the shell before it had the pane back")
+        self.wait_for(lambda: ["resume", thread, TYPED] in self.calls())
+
+
+class Outside(SessionsRig):
+    """A session that runs alone outside tmux, under its shell, with the codex-switch-remote service."""
+
+    def test_it_comes_back_through_the_service(self):
+        service = self.service()
+        thread, path = self.rollout()
+        pid, master = self.tui_at_shell(path)
+        service.masters[pid] = master
+        start = Path(f"/proc/{pid}/stat").read_text().rpartition(")")[2].split()[19]
+        answer = self.switch()
+        self.assertNotIn(LEFT, answer["notes"])
+        self.wait_for(lambda: ["resume", thread, TYPED] in self.calls())
+        self.assertEqual(self.keys(pid), b"\x04")
+        self.assertEqual(service.requests[0][:5], ["resume", str(pid), start, thread, "c"])
+        self.assertEqual(base64.b64decode(service.requests[0][5]).decode(), "codex")
+
+    def test_after_a_switch_by_hand_it_comes_back_too_and_is_no_note(self):
+        service = self.service()
+        thread, path = self.rollout()
+        pid, master = self.tui_at_shell(path)
+        service.masters[pid] = master
+        answer = self.call("use", "bob")
+        self.assertNotIn(LEFT, answer["notes"])
+        self.wait_for(lambda: ["resume", thread, TYPED] in self.calls())
+        self.wait_for(self.followed)
+
+    def test_a_ctrl_d_it_did_not_end_on_is_not_pressed_again_until_its_thread_moves(self):
+        service = self.service("later")
+        _, path = self.rollout()
+        self.tui_at_shell(path)
+        self.switch()
+        self.assertEqual(len(service.requests), 1)
+        self.call("watch", env=self.later(80))
+        self.assertEqual(len(service.requests), 1, "blind to the screen: the Ctrl+D fell on a draft")
+        self.go_on(path)
+        self.finish(path)
+        self.call("watch", env=self.later(80))
+        self.assertEqual(len(service.requests), 2)
+        self.assertEqual(service.requests[1][4], "-", "the last turn ended well: no message")
+
+    def test_a_session_in_a_turn_waits_until_the_turn_ends(self):
+        service = self.service("later")
+        _, path = self.rollout(turn="running")
+        self.tui_at_shell(path)
+        answer = self.switch()
+        self.assertNotIn(LEFT, answer["notes"])
+        self.assertEqual(service.requests, [])
+        self.finish(path)
+        self.call("watch", env=self.later(80))
+        self.assertEqual(len(service.requests), 1)
+
+    def test_a_session_the_service_refuses_is_the_note_and_is_asked_again_once_its_thread_moves(self):
+        service = self.service("refused others")
+        _, path = self.rollout()
+        self.tui_at_shell(path)
+        answer = self.switch()
+        self.assertEqual(len(service.requests), 1)
+        self.assertIn(LEFT, answer["notes"])
+        self.call("watch", env=self.later(80))
+        self.assertEqual(len(service.requests), 1)
+        self.go_on(path)
+        self.finish(path)
+        self.call("watch", env=self.later(80))
+        self.assertEqual(len(service.requests), 2)
+
+    def test_a_session_with_no_shell_to_come_back_to_is_the_note(self):
+        service = self.service()
+        _, path = self.rollout()
+        self.tui_outside(path)
+        answer = self.switch()
+        self.assertIn(LEFT, answer["notes"])
+        self.assertEqual(service.requests, [])
+
+    def test_a_shell_that_finds_no_codex_gets_the_program_the_session_runs(self):
+        service = self.service("later")
+        _, path = self.rollout()
+        pid, _ = self.tui_at_shell(path, before="PATH=/usr/bin:/bin ")
+        self.switch()
+        self.assertEqual(base64.b64decode(service.requests[0][5]).decode(), os.readlink(f"/proc/{pid}/exe"))
 
 
 if __name__ == "__main__":
