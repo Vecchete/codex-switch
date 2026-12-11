@@ -95,7 +95,9 @@ For the Codex sessions that run alone outside tmux, `sudo ./install.sh --root` i
 service, root's: its program in `/usr/local/libexec/codex-switch/`, its socket and its service in
 `/etc/systemd/system/`. It needs systemd. [SECURITY.md](SECURITY.md) says what it may do. `./install.sh` says
 when the service differs from the checkout, and only `sudo ./install.sh --root` updates it.
-`sudo ./install.sh --remove-root` takes it out.
+`sudo ./install.sh --remove-root` takes it out. `./install.sh --check-root` needs no root and changes nothing: it
+exits 0 when the service is installed as the checkout has it and runs, 1 when `--root` is due, and 3 where no
+systemd runs, for a program that installs codex-switch and its service.
 
 ## Quick start
 

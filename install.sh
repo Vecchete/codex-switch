@@ -5,12 +5,15 @@
 #
 # Usage: ./install.sh [--no-packages] [--check] [--remove]
 #        sudo ./install.sh --root | --remove-root
+#        ./install.sh --check-root
 #   --no-packages  install no system package (codex-switch needs python3 only, which it never installs)
 #   --check        say what differs from this checkout, change nothing
 #   --remove       remove what the install put in place; the accounts stay in ~/.codex-accounts
 #   --root         install the codex-switch-remote service, root's, which brings back the Codex sessions outside
 #                  tmux after a switch: SECURITY.md says what it may do
 #   --remove-root  take that service out again
+#   --check-root   say whether that service is installed as this checkout has it and runs, change nothing: exit 0
+#                  when it is, 1 when --root is due, 3 where no systemd runs, so it can't
 set -eu
 ROOT=$(dirname "$(readlink -f "$0")")
 SHARE=$HOME/.local/share/codex-switch
@@ -24,13 +27,15 @@ LIBEXEC=$SYSTEM/usr/local/libexec/codex-switch
 check=0
 remove=0
 root_step=""
+check_root=0
 for option in "$@"; do
     case $option in
         --no-packages) ;;
         --check) check=1 ;;
         --remove) remove=1 ;;
         --root|--remove-root) root_step=$option ;;
-        -h|--help) sed -n '2,13p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
+        --check-root) check_root=1 ;;
+        -h|--help) sed -n '2,16p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
         *) printf 'install.sh: no option %s\n' "$option" >&2; exit 2 ;;
     esac
 done
@@ -79,6 +84,31 @@ root_manifest() {
     printf '%s\t%s\t644\n' "$ROOT/share/root/codex-switch-remote@.service" \
         "$SYSTEM_UNITS/codex-switch-remote@.service"
 }
+
+# Whether the service of root is installed as this checkout has it and runs, for a program that installs
+# codex-switch and runs --root when it is not. It needs no root.
+if [ "$check_root" = 1 ]; then
+    if ! systemctl show-environment >/dev/null 2>&1; then
+        printf "No systemd runs here, so the codex-switch-remote service can't.\n"
+        exit 3
+    fi
+    state=0
+    while IFS=$'\t' read -r source destination _mode; do
+        if [ ! -e "$destination" ]; then
+            printf 'missing: %s\n' "$destination"
+            state=1
+        elif ! cmp -s "$source" "$destination"; then
+            printf 'differs: %s\n' "$destination"
+            state=1
+        fi
+    done < <(root_manifest)
+    if [ "$state" = 0 ] && ! { systemctl is-enabled --quiet codex-switch-remote.socket \
+            && systemctl is-active --quiet codex-switch-remote.socket; }; then
+        printf 'stopped: codex-switch-remote.socket\n'
+        state=1
+    fi
+    exit "$state"
+fi
 
 # The service of root, and nothing else: it puts the keys that bring a Codex session back in a terminal outside
 # tmux, which only root can.

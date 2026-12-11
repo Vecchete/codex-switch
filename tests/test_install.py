@@ -84,12 +84,14 @@ class Root(unittest.TestCase):
         self.units = self.system / "etc/systemd/system"
         self.log = self.base / "systemctl.log"
         self.no_systemd = self.base / "no-systemd"
+        self.stopped = self.base / "stopped"
         bindir = self.base / "bin"
         bindir.mkdir()
         fake = bindir / "systemctl"
         fake.write_text("#!/bin/sh\n"
                         f"printf '%s\\n' \"$*\" >> '{self.log}'\n"
-                        f"if [ \"$1\" = show-environment ] && [ -e '{self.no_systemd}' ]; then exit 1; fi\n")
+                        f"if [ \"$1\" = show-environment ] && [ -e '{self.no_systemd}' ]; then exit 1; fi\n"
+                        f"if [ \"$1\" = is-active ] && [ -e '{self.stopped}' ]; then exit 3; fi\n")
         fake.chmod(0o755)
         self.env = {"HOME": str(self.base / "home"), "PATH": f"{bindir}:/usr/bin:/bin", "LANG": "C.UTF-8",
                     "CODEX_SWITCH_NO_TIMERS": "1", "CODEX_SWITCH_SYSTEM": str(self.system)}
@@ -154,6 +156,32 @@ class Root(unittest.TestCase):
         self.assertIn("differs: the codex-switch-remote service", check.stdout)
         self.install("--root")
         self.assertNotIn("codex-switch-remote", self.install("--no-packages").stdout)
+
+    def test_check_root_says_what_is_missing_and_nothing_once_it_is_installed(self):
+        before = self.install("--check-root")
+        self.assertEqual(before.returncode, 1)
+        self.assertIn(f"missing: {self.script}\n", before.stdout)
+        self.assertFalse(self.system.exists(), "a check changes nothing")
+        self.install("--root")
+        after = self.install("--check-root")
+        self.assertEqual((after.returncode, after.stdout, after.stderr), (0, "", ""))
+
+    def test_check_root_names_a_file_that_differs_and_a_socket_that_does_not_run(self):
+        self.install("--root")
+        self.script.write_text("# an older service\n")
+        differs = self.install("--check-root")
+        self.assertEqual((differs.returncode, differs.stdout), (1, f"differs: {self.script}\n"))
+        self.install("--root")
+        self.stopped.touch()
+        stopped = self.install("--check-root")
+        self.assertEqual((stopped.returncode, stopped.stdout), (1, "stopped: codex-switch-remote.socket\n"))
+
+    def test_check_root_where_no_systemd_runs_says_it_can_not_be(self):
+        self.no_systemd.touch()
+        done = self.install("--check-root")
+        self.assertEqual(done.returncode, 3)
+        self.assertIn("systemd runs here", done.stdout)
+        self.assertFalse(self.system.exists())
 
     def test_remove_root_takes_it_out_and_a_second_run_says_so(self):
         self.install("--root")
