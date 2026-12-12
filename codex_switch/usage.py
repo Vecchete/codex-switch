@@ -6,8 +6,8 @@ use has its copy in codex-switch alone. The login in use is renewed while no Cod
 locks and only while auth.json still holds the tokens the renewal starts from: a Codex that starts or wakes later
 reads auth.json again before it renews its own (the guarded reload of codex-rs/login/src/auth/manager.rs), so two
 renewals never spend one refresh token. While a Codex session runs, it renews the login at its next request, and the
-last reading stays without an error. A gateway key: its budget from the gateway's /key/info (LiteLLM's). An OpenAI
-API key: nothing gives out its credit.
+last reading stays without an error. A gateway key: its budget from the gateway's /key/info (LiteLLM's), with the
+temporary increase the gateway adds to it until a set time. An OpenAI API key: nothing gives out its credit.
 """
 
 from __future__ import annotations
@@ -233,9 +233,30 @@ def read_budget(account: dict[str, Any], *, timeout: float) -> dict[str, Any]:
             raise ValueError("no key info")
         spent = _number(info.get("spend")) or 0.0
         budget = _number(info.get("max_budget"))
+        # LiteLLM's temporary increase: in the key's metadata, added to max_budget until its end, a time in UTC when it
+        # names no zone, while /key/info goes on giving max_budget without it.
+        metadata = info.get("metadata") if isinstance(info.get("metadata"), dict) else {}
+        increase = _number(metadata.get("temp_budget_increase"))
+        expiry = metadata.get("temp_budget_expiry")
+        ends = epoch(expiry) if isinstance(expiry, str) else None
+        found = bool(increase) and ends is not None
         return {"spent": round(spent, 2), "max": budget, "currency": "USD",
-                "resets_at": epoch(info.get("budget_reset_at"))}
+                "resets_at": epoch(info.get("budget_reset_at")),
+                "increase": increase if found else 0.0, "increase_ends_at": ends if found else None}
     raise last or LookupError("the gateway gives no key info")
+
+
+def budget_now(budget: Any) -> dict[str, Any] | None:
+    """A key's budget as the switch shows it and counts it: max is what the key may spend now, with the temporary
+    increase of its gateway while it lasts, which increase and increase_ends_at say, 0 and None without one."""
+    if not isinstance(budget, dict):
+        return None
+    base = _number(budget.get("max"))
+    increase = _number(budget.get("increase")) or 0.0
+    ends = _number(budget.get("increase_ends_at"))
+    lasting = base is not None and bool(increase) and ends is not None and ends > now()
+    return {**budget, "max": base + increase if lasting else base, "increase": increase if lasting else 0.0,
+            "increase_ends_at": ends if lasting else None}
 
 
 def _words(error: BaseException) -> tuple[str, int]:
@@ -288,4 +309,5 @@ def current(store: Store, account: dict[str, Any], *, refresh: bool, active: boo
     else:
         state = "error" if reading.get("error") else "waiting"
     return {"state": state, "at": at or None, "windows": reading.get("windows") or [],
-            "budget": reading.get("budget"), "source": reading.get("source") or "", "error": reading.get("error")}
+            "budget": budget_now(reading.get("budget")), "source": reading.get("source") or "",
+            "error": reading.get("error")}

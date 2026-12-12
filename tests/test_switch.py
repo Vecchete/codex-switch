@@ -621,6 +621,67 @@ class Rotation(Rig):
         self.assertEqual(len(reads), 2, "one reading per account")
 
 
+class Budgets(Rig):
+    """A gateway key's budget with the temporary increase LiteLLM adds to it until a set time, which /key/info gives in
+    the key's metadata beside a max_budget without it."""
+
+    def setUp(self):
+        super().setUp()
+        self.set_live(chatgpt("ana@example.com"))
+        self.call("list")
+        for which in ("a", "b"):
+            self.vendor.budgets[team(which)] = {"spend": 1.0, "max_budget": 50}
+            self.call("add", "--method", "gateway-key", "--name", f"key-{which}", "--group", "proxy",
+                      "--field", f"base_url={self.vendor.url}", stdin=team(which) + "\n")
+
+    def spent(self, which: str, *, increase: float | None = None, ends_in: float = 86400) -> None:
+        """Key *which* past its budget of 50, with an increase that ends in *ends_in* seconds, in UTC without a zone."""
+        info: dict = {"spend": 75.0, "max_budget": 50, "budget_reset_at": "2099-01-01T00:00:00+00:00"}
+        if increase is not None:
+            info["metadata"] = {"temp_budget_increase": increase, "temp_budget_expiry": time.strftime(
+                "%Y-%m-%dT%H:%M:%S", time.gmtime(time.time() + ends_in))}
+        self.vendor.budgets[team(which)] = info
+
+    def key_a(self, *args: str, env: dict[str, str] | None = None) -> dict:
+        return next(account for account in self.call("list", "--all-groups", *args, env=env)["accounts"]
+                    if account["name"] == "key-a")
+
+    def test_an_increase_counts_while_it_lasts(self):
+        self.spent("a", increase=50)
+        listed = self.key_a("--refresh")
+        self.assertEqual((listed["room"], listed["state"], listed["words"]), (True, "ok", None))
+        self.assertEqual((listed["budget"]["spent"], listed["budget"]["max"], listed["budget"]["increase"]),
+                         (75.0, 100.0, 50.0))
+        self.assertAlmostEqual(listed["budget"]["increase_ends_at"], time.time() + 86400, delta=60)
+        self.assertIn("$75.00 of $100.00", self.run_switch("list", "--group", "proxy").stdout)
+
+    def test_once_the_increase_ends_the_budget_alone_counts(self):
+        self.spent("a", increase=50, ends_in=30)
+        self.assertTrue(self.key_a("--refresh")["room"])
+        listed = self.key_a(env=self.later(40))
+        self.assertEqual((listed["room"], listed["state"], listed["words"]), (False, "no-room", "Over its budget"))
+        self.assertEqual((listed["budget"]["max"], listed["budget"]["increase"], listed["budget"]["increase_ends_at"]),
+                         (50.0, 0.0, None))
+
+    def test_an_increase_already_over_or_without_its_end_counts_not(self):
+        self.spent("a", increase=50, ends_in=-60)
+        listed = self.key_a("--refresh")
+        self.assertEqual((listed["room"], listed["budget"]["max"]), (False, 50.0))
+        self.vendor.budgets[team("a")]["metadata"] = {"temp_budget_increase": 50}
+        listed = self.key_a("--refresh", env=self.later(120))
+        self.assertEqual((listed["room"], listed["budget"]["max"]), (False, 50.0))
+
+    def test_rotation_keeps_a_key_with_an_increase_and_leaves_it_once_over(self):
+        self.call("group", "use", "proxy")
+        self.call("auto", "on")
+        self.spent("a", increase=50, ends_in=60)
+        self.assertFalse(self.call("watch", env=self.later())["changed"])
+        self.assertEqual(self.live(), api_key(team("a")))
+        answer = self.call("watch", env=self.later(130))
+        self.assertTrue(answer["changed"], answer)
+        self.assertEqual(self.live(), api_key(team("b")))
+
+
 class Renewal(Rig):
     def test_an_inactive_expired_token_is_renewed_before_reading(self):
         self.set_live(chatgpt("ana@example.com", expires_in=-60))

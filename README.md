@@ -53,8 +53,8 @@ codex-switch keeps every account signed in and swaps only the login.
   which account is marked in use, so a Codex that started before a switch can't save its login into another
   account.
 - `list` shows what each account has left: its 5-hour and weekly windows for a ChatGPT sign-in, as Codex's
-  `/status` shows them, its budget for a gateway key. The credit of an OpenAI API key is not readable, and it
-  says so.
+  `/status` shows them, its budget for a gateway key, with the temporary increase its gateway gives while it
+  lasts. The credit of an OpenAI API key is not readable, and it says so.
 - Rotation, once you turn it on: when the account in use has no room left, Codex moves to the next account with
   room, in the order you set. The 5-hour limit counts, unless you say otherwise.
 - Sign-ins are renewed in the background before they grow too old. The login in use too, while no Codex session
@@ -165,7 +165,10 @@ wire_api = "responses"
 
 Keep each key with the entry it goes to: `--field provider=gateway`. A switch to it writes its token there and in
 `auth.json`. A key that such an entry already carries is recognised as a gateway key the first time
-codex-switch runs. `list` shows its budget when the gateway answers `/key/info`, as LiteLLM does.
+codex-switch runs. `list` shows its budget when the gateway answers `/key/info`, as LiteLLM does, with the temporary
+increase the gateway gives it while that lasts: LiteLLM keeps the increase in the key's metadata,
+`temp_budget_increase` until `temp_budget_expiry`, and adds it to the budget until then. Once it ends, the budget
+alone counts again.
 
 When your sign-ins and a gateway take turns, the gateway's key can carry what Codex needs to reach it:
 `--field model=M`, and if you like `--field model_reasoning_effort=E`, `--field plan_mode_reasoning_effort=E`
@@ -187,10 +190,10 @@ own limits. A ChatGPT sign-in is kept once, since its tokens change at each rene
 ## Rotation
 
 `codex-switch auto on` turns it on for the active group, and a timer looks every 5 minutes. When the account in use
-has no room left (its week used up, its 5-hour window too unless `auto 5-hour off`, a gateway key over its budget,
-or a sign-in that ended), Codex moves to the first account with room, in your order (`order NAME...`) or by kind.
-It never leaves an account that has room, so a session is not stopped for nothing. A switch you make by hand is
-held until that account has no room either.
+has no room left (its week used up, its 5-hour window too unless `auto 5-hour off`, a gateway key over its budget
+and the increase it may have, or a sign-in that ended), Codex moves to the first account with room, in your order
+(`order NAME...`) or by kind. It never leaves an account that has room, so a session is not stopped for nothing. A
+switch you make by hand is held until that account has no room either.
 
 ## Running Codex sessions
 

@@ -108,7 +108,7 @@ gateway serves, say), which a form for a person may leave out.
 | `accounts[].until` | when `state` ends, when known |
 | `accounts[].words` | the switch's own short words for the state |
 | `accounts[].limits[]` | each limit, its share used and its reset |
-| `accounts[].budget` | a key's spend, its budget (null: none), its currency and reset |
+| `accounts[].budget` | a key's spend, its budget (null: none), its currency and reset. `max` is what it may spend now: a temporary increase its gateway gives counts in it while it lasts, `increase` of it until `increase_ends_at`, else 0 and null |
 | `accounts[].facts[]` | details: `value` text or `at` a moment |
 | `--refresh` | reads the vendor now, never more often than the switch's own rule |
 
