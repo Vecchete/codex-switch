@@ -764,11 +764,13 @@ class Renewal(Rig):
         self.set_live(chatgpt("bob@example.com"))
         self.call("list")
         self.vendor.renewals["refresh-ana-1"] = chatgpt("ana@example.com", generation=2)["tokens"]
-        answer = self.call("refresh", env={"CODEX_SWITCH_NOW": str(time.mktime((2026, 12, 9, 0, 0, 0, 0, 0, 0)))})
+        # Both refreshes on 9 December, when bob's sign-in, renewed that day, is a week from growing old.
+        day = {"CODEX_SWITCH_NOW": str(time.mktime((2026, 12, 9, 0, 0, 0, 0, 0, 0)))}
+        answer = self.call("refresh", env=day)
         self.assertIn("ana", answer["message"])
         self.assertEqual(self.kept("ana")["auth"]["tokens"]["refresh_token"], "refresh-ana-2")
         posts = len([request for request in self.vendor.requests if request[0] == "POST"])
-        self.assertFalse(self.call("refresh")["changed"])
+        self.assertFalse(self.call("refresh", env=day)["changed"])
         self.assertEqual(len([request for request in self.vendor.requests if request[0] == "POST"]), posts,
                          "a sign-in renewed this week is left alone")
 
