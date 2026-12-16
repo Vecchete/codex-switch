@@ -23,12 +23,15 @@ LOCK_WAIT = 20.0
 
 
 class Refused(Exception):
-    """An action refused, with a code for programs and words for people."""
+    """An action refused, with a code for programs and words for people: *message*, which a program shows as it is,
+    and *terminal*, what a person reads at the terminal in its place, such as the command that helps; None for the
+    message."""
 
-    def __init__(self, code: str, message: str, **details: Any) -> None:
+    def __init__(self, code: str, message: str, *, terminal: str | None = None, **details: Any) -> None:
         super().__init__(message)
         self.code = code
         self.message = message
+        self.terminal = terminal
         self.details = details
 
 

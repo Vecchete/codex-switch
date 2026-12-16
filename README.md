@@ -273,7 +273,10 @@ Every command takes `--json`: one JSON object on standard output, `{"protocol": 
 call, 75 busy. `codex-switch protocol --json` says what it speaks. Sign-ins for programs are `login start`, then
 `login state FLOW` until it ends. `list --json` gives each group's model and the accounts that serve it, and
 `--dry-run` on `use`, `auto on`, `order` and `set` says what the act would do, the Codex sessions that run included.
-[docs/protocol.md](docs/protocol.md) has the whole contract.
+The message of `use`, of `auto on` and `off` and of a key's new model is written for a program to show as it is: it
+names the model only when the act changes it, by the name its catalog gives it. A refusal's message names no
+command; a person at the terminal reads it with the command. [docs/protocol.md](docs/protocol.md) has the whole
+contract.
 
 ## Limitations
 

@@ -250,6 +250,29 @@ def _in_use(state: dict[str, Any], account: dict[str, Any]) -> bool:
         and live.read() == account.get("auth")
 
 
+def _signed_out(account: dict[str, Any]) -> Refused:
+    """The refusal of a sign-in that ended. A program shows it as it is: the command that signs it in again is for a
+    person at the terminal alone."""
+    ended = f"{account['name']}'s sign-in ended: sign in again"
+    return Refused("signed-out", f"{ended}.", terminal=f"{ended} with `codex-switch login --renew {account['name']}`.")
+
+
+def model_words(account: dict[str, Any], model: str | None, default: str = "its default model") -> str:
+    """*model* as a person reads it: by the name the catalog of *account* gives it, and Codex's own default as
+    *default*, its default model in a sentence whose subject is Codex."""
+    return models.shown_name(models.catalog_of(account), model) if model else default
+
+
+def uses(account: dict[str, Any], before: str | None, *, moved: bool) -> str | None:
+    """What Codex uses from its next session, now that it runs *account* and read *before* as its model before: the
+    account, when Codex *moved* to it, and the model, when it is another one than before. None when neither is new."""
+    after = live.model_now()
+    said = [account["name"]] if moved else []
+    if not models.runs_alike(before, after):
+        said.append(model_words(account, after))
+    return f"Codex uses {' and '.join(said)} from its next session." if said else None
+
+
 def _apply(store: Store, account: dict[str, Any], model: Any, notes: list[str], *, wait: bool = False,
            say_group: bool = True, efforts: dict[str, str | None] | None = None) -> bool:
     """Codex on *account* of its group, its group active, with *model* and *efforts* (live.put's). Returns whether
@@ -259,8 +282,7 @@ def _apply(store: Store, account: dict[str, Any], model: Any, notes: list[str], 
     if same and live.planned_tops(account, state, model, efforts) == live.tops():
         return False
     if account.get("signed_out"):
-        raise Refused("signed-out", f"{account['name']}'s sign-in ended: sign in again with "
-                                    f"`codex-switch login start --renew {account['id']}`.")
+        raise _signed_out(account)
     live.put(store, account, state, model=model, efforts=efforts)
     if state["active_group"] != account["group"] and say_group:
         notes.append(f"Group {account['group']} is the active group now.")
@@ -277,19 +299,20 @@ def _apply(store: Store, account: dict[str, Any], model: Any, notes: list[str], 
 def route(store: Store, name: str, notes: list[str], *, wait: bool = False) -> dict[str, Any]:
     """Codex at once on the first account of group *name* that serves its list's model and has room, on that model
     in its name, also where it stays: rotation turned on, a new first account, a new model of the first one. Nothing
-    moves when none has room, and the answer says which model nothing serves."""
+    moves when none has room, and a note says which model nothing serves. The message says what Codex uses from its
+    next session, as uses() does: None when neither the account nor the model is new."""
     accounts = store.accounts(name)
     reading, usable = list_reading(store, name, accounts)
     ident = models.target(reading, usable)
     if ident is None:
-        return {"changed": False, "message": nothing_serves(name, reading), "notes": notes}
+        notes.append(nothing_serves(name, reading))
+        return {"changed": False, "message": None, "notes": notes}
     account = store.get(ident)
     model, efforts = rotation_write(reading, accounts, store.state(), ident)
+    before, moved = live.model_now(), not _in_use(store.state(), account)
     if not _apply(store, account, model, notes, wait=wait, efforts=efforts):
-        return {"changed": False, "message": f"Codex uses {account['name']} already.", "notes": notes}
-    model = live.model_now()
-    return {"changed": True, "notes": notes, "message": f"Codex uses {account['name']} from its next session, on "
-                                                       f"{model or 'its own default model'}."}
+        return {"changed": False, "message": None, "notes": notes}
+    return {"changed": True, "message": uses(account, before, moved=moved), "notes": notes}
 
 
 def _planned_route(store: Store, name: str, accounts: list[dict[str, Any]], state: dict[str, Any]) \
@@ -349,8 +372,7 @@ def use(store: Store, wanted: str, *, by_hand: bool, dry_run: bool = False) -> d
     notes = live.sync(store)
     account = store.get(wanted)
     if account.get("signed_out"):
-        raise Refused("signed-out", f"{account['name']}'s sign-in ended: sign in again with "
-                                    f"`codex-switch login start --renew {account['id']}`.")
+        raise _signed_out(account)
     state = store.state()
     group = store.group(state, account["group"])
     turned_off = by_hand and bool(group.get("auto"))
@@ -364,11 +386,12 @@ def use(store: Store, wanted: str, *, by_hand: bool, dry_run: bool = False) -> d
         group["held"] = None
         store.save_state(state)
         notes += timers.follow(any(each.get("auto") for each in store.state()["groups"].values()))
+    before = live.model_now()
     changed = _apply(store, account, live.KEEP, notes)
     notes += said
     if not changed:
-        return {"changed": turned_off, "message": f"Codex uses {account['name']} already.", "notes": notes}
-    return {"changed": True, "message": f"Codex uses {account['name']} from its next session.", "notes": notes}
+        return {"changed": turned_off, "message": f"{account['name']} is in use already.", "notes": notes}
+    return {"changed": True, "message": uses(account, before, moved=True), "notes": notes}
 
 
 def group_use(store: Store, name: str) -> dict[str, Any]:
@@ -592,7 +615,8 @@ def set_fields(store: Store, wanted: str, fields: dict[str, str], *, dry_run: bo
     """Changes a gateway key's model fields: its own model (default_model, the one a switch to it by hand starts),
     its efforts, its catalog and the models it serves (models, a JSON array of names). An empty value takes the field
     away. Then, in the active group, the model that applies at once: with rotation on the list's, a new first key's
-    included; with rotation off the key's new own model, when Codex uses it."""
+    included; with rotation off the key's new own model, when Codex uses it. A change of the key's own model alone
+    says what Codex uses from its next session, else what the key starts."""
     notes = live.sync(store)
     account = store.get(wanted)
     if not fields:
@@ -651,16 +675,26 @@ def set_fields(store: Store, wanted: str, fields: dict[str, str], *, dry_run: bo
         elif active and group.get("active") == account["id"]:
             target = changed
         return would(store, target, model, notes + said, group=account["group"], auto=bool(group.get("auto")))
+    own_model = set(fields) <= {"default_model", "model"}
+    # What a switch to the key by hand starts: its own model, else the person's own, else Codex's default.
+    started = model_words(changed, live.planned_model(changed, state, live.KEEP), "Codex's default model")
+    starts = f"{account['name']} starts {started}."
     if not differs:
-        return {"changed": False, "message": f"{account['name']} has those already.", "notes": notes}
+        return {"changed": False, "message": starts if own_model else f"{account['name']} has those already.",
+                "notes": notes}
     store.save(changed)
+    said = None
     if active and group.get("auto"):
         # D2: a new own model of the first key is the list's model now; rotation goes where it is served.
-        notes.append(route(store, account["group"], notes)["message"])
+        said = route(store, account["group"], notes)["message"]
     elif active and group.get("active") == account["id"]:
         # D3: Codex uses the key by hand: its new own model applies at once.
-        _apply(store, changed, live.KEEP, notes)
-    return {"changed": True, "message": f"{account['name']} is changed.", "notes": notes}
+        before = live.model_now()
+        if _apply(store, changed, live.KEEP, notes):
+            said = uses(changed, before, moved=False)
+    if own_model:
+        return {"changed": True, "message": said or starts, "notes": notes}
+    return {"changed": True, "message": f"{account['name']} is changed.", "notes": notes + ([said] if said else [])}
 
 
 def delete(store: Store, wanted: str) -> dict[str, Any]:
@@ -723,8 +757,9 @@ def order(store: Store, *, group: str | None, ids: list[str], by_kind: list[str]
         store.save_state(state)
     if changed and settings.get("auto") and name == store.state()["active_group"]:
         # A new first account with rotation on: its model is the list's now.
-        result = route(store, name, notes)
-        notes.append(result["message"])
+        said = route(store, name, notes)["message"]
+        if said:
+            notes.append(said)
     shown = [account["name"] for account in store.accounts(name)]
     kind = "your order" if isinstance(store.group(store.state(), name).get("order"), list) else "kind"
     return {"changed": changed, "message": f"Group {name}, by {kind}: {', '.join(shown) or 'no account'}.",
@@ -756,13 +791,14 @@ def auto(store: Store, *, group: str | None, setting: str, value: bool | None,
         settings["held"] = None
     store.save_state(state)
     notes: list[str] = []
+    said = None
     if setting == "auto":
         notes += timers.follow(any(group.get("auto") for group in store.state()["groups"].values()))
     if value and setting == "auto" and name == store.state()["active_group"]:
         notes += live.sync(store)
         result = route(store, name, notes)
         changed = changed or result["changed"]
-        notes.append(result["message"])
+        said = result["message"]
     elif value and name == store.state()["active_group"]:
         result = watch(store)
         if result["changed"]:
@@ -771,7 +807,8 @@ def auto(store: Store, *, group: str | None, setting: str, value: bool | None,
     if setting == "five_hour":
         message = f"{words} counts in group {name}." if value else f"{words} does not count in group {name}."
     else:
-        message = f"{words} is {shown} in group {name}."
+        # A program shows these words as they are, where the name of a group means nothing.
+        message = f"{words} is {shown}." + (f" {said}" if said else "")
     return {"changed": changed, "message": message, "notes": notes}
 
 

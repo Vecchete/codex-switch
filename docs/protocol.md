@@ -165,6 +165,22 @@ catalog, `$CODEX_HOME/models_cache.json`, whose first in priority is Codex's own
 | `set ID --field default_model=M` | with rotation on, the same for the list's model it gives; with rotation off, the key's new model at once when Codex uses it; otherwise nothing until a `use` |
 | `group use G` | with rotation on in G, as `auto on`; else the account G used last, on its own model |
 
+The `message` of these acts is written for a program to show as it is. It names the model only when the act changes
+it, by the name the catalog of the account Codex then uses gives it: its `display_name` in a key's
+`model_catalog_json`, else in Codex's `models_cache.json`, and its id where that catalog gives it none. Codex's own
+default, the first model of Codex's catalog, is `its default model`:
+
+| Act | `message` |
+|---|---|
+| `use ID` | `Codex uses NAME from its next session.`, or `Codex uses NAME and MODEL from its next session.` when the model changes; `NAME is in use already.` when nothing does |
+| `auto on` | `Rotation is on.`, then what Codex uses from its next session when that changes: `Codex uses NAME from its next session.` as for `use` where it moves, `Codex uses MODEL from its next session.` where it stays. When nothing that serves the list's model has room, a note says so, and `groups[].waiting` |
+| `auto off` | `Rotation is off.` |
+| `set ID --field default_model=M`, alone | `NAME starts MODEL.`, MODEL being the model a switch to it by hand starts: M, else the person's own model, else `Codex's default model`; or what Codex uses from its next session when that changes: `Codex uses MODEL from its next session.` on the key in use, and as for `auto on`, without `Rotation is on.`, where rotation moves Codex |
+| `set` of the other fields | `NAME is changed.`, or `NAME has those already.` |
+
+A refusal `signed-out` says `NAME's sign-in ended: sign in again.` A person at the terminal reads the command that
+signs it in again as well.
+
 `set` changes a gateway key's fields but its secret, its gateway and its provider entry: `default_model` (`model`
 in `add`), `models` (a JSON array of names), `model_reasoning_effort`, `plan_mode_reasoning_effort` and
 `model_catalog_json`. An empty value takes a field away. On any other account, or for another field, it is refused

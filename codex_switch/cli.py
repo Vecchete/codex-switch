@@ -360,7 +360,7 @@ def main(argv: list[str] | None = None) -> int:
         return _fail(as_json, busy.code, busy.message, 75)
     except Refused as refused:
         status = 75 if refused.code == "busy" else 1
-        return _fail(as_json, refused.code, refused.message, status, refused.details)
+        return _fail(as_json, refused.code, refused.message, status, refused.details, terminal=refused.terminal)
     except KeyboardInterrupt:
         return _fail(as_json, "internal", "Interrupted.", 1)
     except Exception as error:  # noqa: BLE001 - a program always gets its one JSON object
@@ -395,12 +395,14 @@ def _names(groups: bool) -> int:
     return 0
 
 
-def _fail(as_json: bool, code: str, message: str, status: int, details: dict[str, Any] | None = None) -> int:
+def _fail(as_json: bool, code: str, message: str, status: int, details: dict[str, Any] | None = None, *,
+          terminal: str | None = None) -> int:
+    """A refusal: for a program its code and *message*, for a person at the terminal *terminal*, else *message*."""
     if as_json:
         error = {"code": code, "message": message, **(details or {})}
         sys.stdout.write(json.dumps({"protocol": PROTOCOL, "ok": False, "error": error}, ensure_ascii=False) + "\n")
     else:
-        print(f"codex-switch: {message}", file=sys.stderr)
+        print(f"codex-switch: {terminal or message}", file=sys.stderr)
     return status
 
 

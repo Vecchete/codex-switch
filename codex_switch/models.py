@@ -113,17 +113,22 @@ def catalog() -> list[str] | None:
     return [slug for _priority, _index, slug in sorted(listed)] or None
 
 
-def levels(path: Any, model: str | None) -> set[str] | None:
-    """The reasoning levels the catalog at *path* lists for *model*, in Codex's form of a catalog (models[], each
-    with its slug and its supported_reasoning_levels): an empty set for a model it gives none, None when it can't be
-    read, does not know the model, or gives it no list."""
+def _entry(path: Any, model: str | None) -> dict[str, Any] | None:
+    """The entry of *model* in the catalog at *path*, in Codex's form of a catalog (models[], each with its slug):
+    the one of its slug, else the one of the same model. None when it can't be read or does not know the model."""
     found = files.read_json(Path(path)) if isinstance(path, (str, Path)) and str(path) and model else None
     entries = found.get("models") if isinstance(found, dict) else None
     if not isinstance(entries, list):
         return None
     entries = [entry for entry in entries if isinstance(entry, dict) and isinstance(entry.get("slug"), str)]
-    entry = next((entry for entry in entries if entry["slug"] == model), None) \
+    return next((entry for entry in entries if entry["slug"] == model), None) \
         or next((entry for entry in entries if same_model(entry["slug"], model)), None)
+
+
+def levels(path: Any, model: str | None) -> set[str] | None:
+    """The reasoning levels the catalog at *path* lists for *model*, its supported_reasoning_levels: an empty set for
+    a model it gives none, None when it can't be read, does not know the model, or gives it no list."""
+    entry = _entry(path, model)
     listed = entry.get("supported_reasoning_levels") if entry else None
     if not isinstance(listed, list):
         return None
@@ -131,9 +136,31 @@ def levels(path: Any, model: str | None) -> set[str] | None:
             if (level.get("effort") if isinstance(level, dict) else level)}
 
 
+def shown_name(path: Any, model: str) -> str:
+    """The name people know *model* by: the display_name the catalog at *path* gives it, else its own."""
+    entry = _entry(path, model)
+    name = entry.get("display_name") if entry else None
+    return name.strip() if isinstance(name, str) and name.strip() else model
+
+
+def catalog_of(account: dict[str, Any]) -> Any:
+    """The catalog Codex reads the models of *account* from: a gateway key's own model_catalog_json, else Codex's."""
+    config = account.get("config") if account.get("kind") == GATEWAY else None
+    path = config.get("model_catalog_json") if isinstance(config, dict) else None
+    return path if isinstance(path, str) and path.strip() else files.codex_home() / CATALOG
+
+
 def codex_default(names: list[str] | None) -> str | None:
     """Codex's own default on a sign-in: the first model of its catalog *names*."""
     return names[0] if names else None
+
+
+def runs_alike(before: str | None, after: str | None) -> bool:
+    """True when Codex runs one model at one version with *before* and with *after* as its `model`, None standing for
+    Codex's own default, the first of its catalog."""
+    default = codex_default(catalog())
+    first, second = before or default, after or default
+    return first == second or same_model(first, second)
 
 
 # A list ----------------------------------------------------------------------------------------------------------
