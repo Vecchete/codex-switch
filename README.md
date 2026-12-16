@@ -116,15 +116,17 @@ ChatGPT may ask you to allow device code sign-in for Codex in its security setti
 | Command | What it does |
 |---|---|
 | `codex-switch` | the accounts, the one in use marked `*`, with what each has left |
-| `codex-switch NAME`, `use NAME` | switch Codex to NAME |
+| `codex-switch NAME`, `use NAME` | switch Codex to NAME, and turn rotation off in its group |
 | `login [--name N] [--switch]` | sign in to ChatGPT with a device code, here |
 | `login --renew NAME` | sign in again to an account whose sign-in ended |
 | `add --method api-key [--name N]` | keep an OpenAI API key, read from standard input |
 | `add --method gateway-key --field base_url=URL [--field provider=ENTRY] [--field model=M]` | keep a gateway key, see [Gateway keys](#gateway-keys) |
 | `renew NAME` | give a key account its new key, from standard input |
+| `set NAME --field K=V...` | a gateway key's model: `default_model`, `models`, see [Gateway keys](#gateway-keys) |
 | `rename NAME NEW`, `delete NAME` | rename, or forget an account here; nothing is revoked |
 | `order NAME...`, `order --by-kind` | the order rotation follows: yours, or sign-ins, gateway keys, then API keys |
 | `auto on\|off`, `auto 5-hour on\|off` | rotation, and whether the 5-hour limit counts for it |
+| `use`, `auto on`, `order`, `set` with `--dry-run` | what it would do, nothing changed |
 | `group`, `group use G`, `group move NAME G` | see [Groups](#groups) |
 | `list --refresh` | read the limits now, no more often than the vendor allows |
 | `refresh` | renew the sign-ins that wait, as the timer does |
@@ -176,24 +178,42 @@ and `--field model_catalog_json=FILE`. While it is in use, those settings and `m
 Codex's top-level settings. A switch to a sign-in puts back what they were before. A model you pick with `/model`
 meanwhile stays with the key.
 
+That model is the key's own, the one a switch to it by hand starts. `set NAME --field default_model=M` changes it
+later, and an empty value takes it away. `set NAME --field models='["M1", "M2"]'` says which models the gateway
+lets the key use, as its `/v1/models` lists them; without it, a key serves its own model alone, and a key that names
+no model serves any. The efforts and the catalog change the same way. A sign-in or an API key keeps no model of its
+own: `set` refuses them.
+
 ## Groups
 
 Every account is in one group, `own` unless you say otherwise. One group is active: Codex uses an account of it,
-and rotation moves only within it. `group use G` switches to group G, on its first account with room when
-rotation is on there, on the account it used last otherwise. A group without an account is refused, so Codex is
-never left on an account of another group. `group move NAME G` moves an account; moving the one in use makes its
-new group the active one.
+and rotation moves only within it. `group use G` switches to group G, on its first account that serves its model
+and has room when rotation is on there (see [Rotation](#rotation)), on the account it used last otherwise. A group
+without an account is refused, so Codex is never left on an account of another group. `group move NAME G` moves
+an account; moving the one in use makes its new group the active one.
 
 A key can be in several groups, once in each: add it to each, and each copy has its own place in the order and its
 own limits. A ChatGPT sign-in is kept once, since its tokens change at each renewal.
 
 ## Rotation
 
-`codex-switch auto on` turns it on for the active group, and a timer looks every 5 minutes. When the account in use
-has no room left (its week used up, its 5-hour window too unless `auto 5-hour off`, a gateway key over its budget
-and the increase it may have, or a sign-in that ended), Codex moves to the first account with room, in your order
-(`order NAME...`) or by kind. It never leaves an account that has room, so a session is not stopped for nothing. A
-switch you make by hand is held until that account has no room either.
+`codex-switch auto on` turns it on for the active group, and a timer looks every 5 minutes. An account has room
+while its week is not used up, its 5-hour window too unless `auto 5-hour off`, a gateway key is under its budget
+and the increase it may have, and its sign-in did not end.
+
+A group is a list, and its first account gives the model it runs: a gateway key's own model, else the model you
+set Codex on (`model` in `config.toml`), else Codex's own default on a sign-in, the first of the catalog Codex keeps
+in `models_cache.json`. Rotation keeps that model. It uses the first account, in your order (`order NAME...`) or by
+kind, that serves the model at the same version and has room, and writes the model there under that account's own
+name: `gpt-6.2-sol` on a sign-in, `openai/gpt-6.2-sol` behind a gateway. The account's own model plays no part. An
+account that serves another model, or another version, is never chosen, and when none that serves it has room,
+rotation stays and says which model nothing serves; `list --json` gives it as the group's `waiting`. In your order,
+once an earlier account has room again, rotation goes back to it; by kind, the account in use stays while it has
+room, ahead of the others of its kind.
+
+`auto on` moves Codex at once to that account, on that model. So does a new first account in your order, or a new
+model of it, while rotation is on. A switch you make by hand turns rotation off in that group and says so: Codex
+then runs the account's own model, a key's, else yours, until you turn rotation on again.
 
 ## Running Codex sessions
 
@@ -249,7 +269,9 @@ journal. codex-switch talks to `auth.openai.com` to renew a sign-in, to `chatgpt
 Every command takes `--json`: one JSON object on standard output, `{"protocol": 1, "ok": true, ...}`, or
 `{"protocol": 1, "ok": false, "error": {"code": ..., "message": ...}}`. Exit status 0 done, 1 refused, 2 a wrong
 call, 75 busy. `codex-switch protocol --json` says what it speaks. Sign-ins for programs are `login start`, then
-`login state FLOW` until it ends. [docs/protocol.md](docs/protocol.md) has the whole contract.
+`login state FLOW` until it ends. `list --json` gives each group's model and the accounts that serve it, and
+`--dry-run` on `use`, `auto on`, `order` and `set` says what the act would do, the Codex sessions that run included.
+[docs/protocol.md](docs/protocol.md) has the whole contract.
 
 ## Limitations
 

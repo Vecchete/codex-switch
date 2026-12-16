@@ -1,17 +1,16 @@
-"""Room, and the best account with room: what rotation keeps Codex on.
+"""Room: whether an account can take requests now, which rotation reads.
 
 An account has room while its weekly window is under 100%, its shorter window too when the 5-hour limit counts,
 a gateway key is under its budget, it is still signed in, and no request met one of its limits since that limit
-reset. The limits of single models do not count: Codex moves to another model. The best account is the first
-with room in the group's order: the person's own order, strictly, or by kind (sign-ins, then gateway keys, then
-API keys), where the account in use stays while it has room.
+reset. The limits of single models do not count: Codex moves to another model. Which account rotation takes among
+those with room, the ones that serve the model of its list, is models.py's and ops.py's.
 """
 
 from __future__ import annotations
 
 from typing import Any
 
-from .store import Store, now
+from .store import now
 
 
 def _long(label: str) -> bool:
@@ -47,19 +46,3 @@ def room(account: dict[str, Any], reading: dict[str, Any], *, five_hour: bool) -
         until = None if any(value is None for value in blocking) else max(value for value in blocking if value)
         return False, "no-room", until
     return True, "ok", None
-
-
-def best(store: Store, group_name: str, readings: dict[str, dict[str, Any]]) -> dict[str, Any] | None:
-    state = store.state()
-    group = store.group(state, group_name)
-    five_hour = bool(group.get("five_hour"))
-    with_room = [account for account in store.accounts(group_name)
-                 if room(account, readings.get(account["id"], {}), five_hour=five_hour)[0]]
-    if not with_room:
-        return None
-    if isinstance(group.get("order"), list):
-        return with_room[0]
-    active = next((account for account in with_room if account["id"] == group.get("active")), None)
-    if active is not None and active.get("kind") == with_room[0].get("kind"):
-        return active
-    return with_room[0]

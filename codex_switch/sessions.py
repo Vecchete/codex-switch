@@ -701,6 +701,11 @@ def _reachable(session: dict[str, Any], in_tmux: bool, remote: bool) -> bool:
     return remote and _shell_of(session) is not None
 
 
+def reachable(session: dict[str, Any], in_tmux: bool, remote: bool) -> bool:
+    """Whether a switch would bring *session* along, for what an act says it would do."""
+    return _reachable(session, in_tmux, remote)
+
+
 def _bring_back_all(switched_at: float) -> tuple[int, int]:
     """Each session that runs alone and started before the switch: brought back when it can be. Returns how many
     wait for a better moment, and how many nothing can reach (outside tmux without the codex-switch-remote service, or

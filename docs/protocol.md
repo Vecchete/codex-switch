@@ -55,7 +55,7 @@ of this family, each for its own AI tool, so a program can show and switch the a
 |---|---|---|
 | `protocol --json` | no | versions, the tool, capabilities, kinds and methods |
 | `list --json [--group G \| --all-groups] [--refresh]` | no | the groups and the accounts |
-| `use ID --json` | no | the switch |
+| `use ID [--dry-run] --json` | no | the switch, by hand: rotation turns off in the account's group |
 | `add --method M [--name N] [--group G] [--field K=V]... [--switch] --json` | the secret | `account`: the id added |
 | `renew ID --json` | the new secret | a key account given its new key |
 | `login start [--method M] [--name N] [--group G] [--switch] --json` | no | `flow`: a sign-in under way |
@@ -63,8 +63,9 @@ of this family, each for its own AI tool, so a program can show and switch the a
 | `login state FLOW --json`, `login cancel FLOW --json` | no | `flow` |
 | `delete ID --json` | no | forgotten here; never revoked at the vendor |
 | `rename ID NEW --json` | no | renamed |
-| `order [--group G] [ID...] --json`, `order --by-kind [KIND...] --json` | no | the group's order |
-| `auto [on \| off] [--group G] --json`, `auto 5-hour [on \| off] [--group G] --json` | no | rotation, the 5-hour limit |
+| `order [--group G] [ID...] [--dry-run] --json`, `order --by-kind [KIND...] --json` | no | the group's order |
+| `auto [on \| off] [--group G] [--now] [--dry-run] --json`, `auto 5-hour [on \| off] [--group G] --json` | no | rotation, the 5-hour limit |
+| `set ID --field K=V... [--dry-run] --json` | no | a gateway key's model fields |
 | `group --json`, `group use G --json`, `group move ID G --json` | no | the groups |
 | `refresh --json` | no | renews the sign-ins that need it |
 
@@ -102,7 +103,7 @@ gateway serves, say), which a form for a person may leave out.
 |---|---|
 | `groups[]` | every group: `auto` rotation on, `five_hour` counted, `order` `own` (the person's) or `kind` |
 | `active` | the account the AI tool uses now |
-| `held` | an account a switch by hand holds while rotation is on |
+| `held` | null: a switch by hand turns rotation off in its group, so nothing holds an account any more. An earlier version held one while rotation stayed on |
 | `accounts[].room` | it could take requests now |
 | `accounts[].state` | `ok`, `no-room`, `refused`, `signed-out`, `token-refused`, `unreadable`, `unknown` |
 | `accounts[].until` | when `state` ends, when known |
@@ -110,6 +111,12 @@ gateway serves, say), which a form for a person may leave out.
 | `accounts[].limits[]` | each limit, its share used and its reset |
 | `accounts[].budget` | a key's spend, its budget (null: none), its currency and reset. `max` is what it may spend now: a temporary increase its gateway gives counts in it while it lasts, `increase` of it until `increase_ends_at`, else 0 and null |
 | `accounts[].facts[]` | details: `value` text or `at` a moment |
+| `accounts[].models` | what the account serves, always an array: model names, a gateway key's, or the vendor whose models it serves, `openai` for a sign-in, an API key and a gateway key that names no model |
+| `accounts[].default_model` | a gateway key's own model, the one `use` starts; null for none and for any other account |
+| `groups[].model` | the list's model: its first account's own model when it is a gateway key with one, else the person's own `model`, else Codex's own default on a sign-in; null when none is known |
+| `groups[].model_resolved` | what `groups[].model` is exactly on the first account: the same name here |
+| `groups[].serving` | the ids of the accounts that serve that model at that version, in the group's order |
+| `groups[].waiting` | with rotation on and no account that serves the model with room: that model, `""` for a list without one; else null |
 | `--refresh` | reads the vendor now, never more often than the switch's own rule |
 
 ## Sign-ins
@@ -130,16 +137,64 @@ One sign-in at a time; each ends after 15 minutes.
 
 ## Groups
 
-An account is in one group; one group is active. `group use G` switches to G: its first account with room when
-rotation is on there, else the account it used last, else its first. An empty group is refused (`empty`). A
-`use` of an account of another group makes that group active. A credential found in the AI tool's files that no
-account keeps is kept as a new account of the active group.
+An account is in one group; one group is active. `group use G` switches to G: its first account that serves its
+model and has room when rotation is on there, else the account it used last, else its first. An empty group is
+refused (`empty`). A `use` of an account of another group makes that group active. A credential found in the AI
+tool's files that no account keeps is kept as a new account of the active group.
 
 A key may be kept in several groups, once in each, as a gateway's key in a locked list and in a person's own.
 Each copy is an account of its own, with its own id, place in the order and limits, and `delete` forgets one copy
 alone. A sign-in is kept once, since its tokens change at each renewal. The credential in the AI tool's files
 belongs to the copy of the active group. `group move ID G` refuses `exists` when G keeps that key already. A switch
 that keeps a key in several groups says `copies` among its `capabilities`.
+
+## Models
+
+A group is a list, and the switch keeps it on one model, `groups[].model`. Two names are one model when they agree
+once the route of a gateway before the last `/`, an `@...` or `:...` after it, a date, a revision `vN` and `[1m]` are
+set aside: `openai/gpt-6.2-sol` is `gpt-6.2-sol`, and no `gpt-6.3-sol`. A gateway key serves its `models`, else its
+own model, and one that names none serves any; a sign-in and an OpenAI API key serve the models of Codex's own
+catalog, `$CODEX_HOME/models_cache.json`, whose first in priority is Codex's own default, else any of OpenAI's.
+
+| Act | Codex runs |
+|---|---|
+| rotation's watch | the first account in order that serves the list's model and has room, when it is another one than the account in use, on that model in its own name: `gpt-6.2-sol` on a sign-in, `openai/gpt-6.2-sol` behind a gateway. Nothing is written where it stays. None with room: it stays, and says `No account of group G that serves M has room now.` |
+| `use ID` | the account, on its own model: a gateway key's, else the person's own. Rotation turns off in its group, and a note says `Rotation is off now in group G, since you chose NAME yourself.` |
+| `auto on` (`--now` is accepted and changes nothing: it always moves at once) | the first account that serves the list's model and has room, on that model, also where Codex stays |
+| `order` with rotation on | the same, for the list's new first account |
+| `set ID --field default_model=M` | with rotation on, the same for the list's model it gives; with rotation off, the key's new model at once when Codex uses it; otherwise nothing until a `use` |
+| `group use G` | with rotation on in G, as `auto on`; else the account G used last, on its own model |
+
+`set` changes a gateway key's fields but its secret, its gateway and its provider entry: `default_model` (`model`
+in `add`), `models` (a JSON array of names), `model_reasoning_effort`, `plan_mode_reasoning_effort` and
+`model_catalog_json`. An empty value takes a field away. On any other account, or for another field, it is refused
+`invalid`; a model for a key without a provider entry too.
+
+A model the person picks while a key is in use, as Codex's `/model` writes it, becomes the key's own model; one the
+switch wrote itself never does. On a sign-in the pick becomes the person's own model, which a `use` of an account
+without a model of its own puts back.
+
+## Dry runs
+
+`use`, `auto on`, `order` and `set` with `--dry-run` change nothing and answer what they would do, with the notes
+they would give:
+
+```json
+{"protocol": 1, "ok": true, "changed": false, "message": "Nothing changed: --dry-run says what it would do.",
+ "notes": ["Rotation is off now in group proxy, since you chose team3 yourself."],
+ "would": {"account": "9c1e0b7d4e335f2a", "name": "team3", "group": "proxy", "rotation": false,
+           "model": "openai/gpt-6.2-sol", "switch": true,
+           "sessions": [{"name": "019b2f4e-...", "where": "app-server", "reached": true,
+                         "from": "openai/gpt-6.1-terra", "to": "openai/gpt-6.2-sol"}]}}
+```
+
+| Field | Meaning |
+|---|---|
+| `would.account`, `would.name` | the account Codex would use |
+| `would.model` | the model Codex would read, `model` of `config.toml`; null for Codex's own default |
+| `would.rotation` | rotation in the group after it |
+| `would.switch` | the login would change |
+| `would.sessions[]` | each Codex session that runs: its thread, `where` (`app-server`, `tmux`, `terminal`, `exec`), whether the switch brings it to the new login (`reached`: never when the login stays, and a session keeps the model it started on until it starts again), and the model before and after |
 
 ## What codex-switch owns
 
@@ -148,8 +203,11 @@ that keeps a key in several groups says `copies` among its `capabilities`.
 | any | `auth.json` | everything else |
 | a gateway key with a provider entry | that entry's `experimental_bearer_token` line | the entry's other lines, `model_provider`, the model names |
 | a gateway key added with `model` (and `provider`) | also the top-level `model_provider`, `model`, `model_reasoning_effort`, `plan_mode_reasoning_effort` and `model_catalog_json` it was given, while it is in use | their values before, which come back when an account that carries none takes its place |
+| any, at a move of rotation | the top-level `model`: the list's model in the account's own name | the person's own, which comes back with a `use` of an account without a model of its own |
 
-A model or an effort picked while such a key is in use, as Codex's `/model` writes them, stays with the key.
+A model or an effort picked while such a key is in use, as Codex's `/model` writes them, stays with the key. The
+switch says it owns `model` per key with the capability `owns-models`, and the rest of this part with `set`,
+`model-set`, `auto-now` and `dry-run`.
 
 ## Versioning
 

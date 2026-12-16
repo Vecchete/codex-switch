@@ -354,7 +354,7 @@ def _keep(flow: Flow, auth: dict[str, Any]) -> None:
             state = store.state()
             if store.group(state, account["group"]).get("active") == account["id"] \
                     and state["active_group"] == account["group"]:
-                live.put(store, account)
+                live.put(store, account, model=live.SAME)
                 daemon.restart_app_server()
             words = f"{account['name']} is signed in again." if wanted else \
                 f"That account is kept already, as {account['name']}: its sign-in is renewed."

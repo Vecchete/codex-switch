@@ -21,7 +21,7 @@ command it lists the accounts; with a name it switches to that account.
 
 Commands:
   list [--group G | --all-groups] [--refresh]   The accounts, their limits
-  use NAME                        Switch Codex to NAME
+  use NAME                        Switch Codex to NAME, and turn rotation off in its group
   login                           Sign in to ChatGPT with a device code, here
   login start [--name N] [--group G] [--switch] | --renew NAME
   login state|cancel FLOW         A sign-in under way, for programs
@@ -29,11 +29,14 @@ Commands:
       [--field base_url=URL] [--field provider=ENTRY] [--field model=M] [--switch]
                                   Keep a key, read from standard input
   renew NAME                      Give a key account its new key (standard input)
+  set NAME --field K=V...         A gateway key's model fields: default_model, models
+                                  (a JSON array), the efforts, model_catalog_json
   delete NAME                     Forget an account here; nothing is revoked
   rename NAME NEW                 Rename an account
   order [--group G] [NAME...]     The order rotation follows
   order --by-kind [KIND...]       Back to sign-ins, gateway keys, API keys
-  auto [on|off] [--group G]       Rotation: move on when the account has no room
+  auto [on|off] [--group G] [--now]
+                                  Rotation: move on when the account has no room
   auto 5-hour [on|off] [--group G]
                                   Whether the 5-hour limit counts for rotation
   group                           The groups
@@ -45,6 +48,7 @@ Commands:
 
 Options:
   --json         One JSON object on standard output, for programs
+  --dry-run      What use, auto on, order or set would do, nothing changed
   -h, --help     Show this help
   --version      Show the version
 
@@ -54,9 +58,11 @@ Exit status: 0 done, 1 refused, 2 a wrong call, 75 busy (try again).
 
 _OPTIONS = {"--group": True, "--method": True, "--name": True, "--field": True, "--renew": True,
             "--all-groups": False, "--refresh": False, "--switch": False, "--by-kind": False, "--json": False,
-            "--groups": False}
+            "--groups": False, "--dry-run": False, "--now": False}
 _VERBS = {"list", "use", "login", "add", "renew", "delete", "rename", "order", "auto", "group", "refresh", "watch",
-          "protocol", "help", "version", "names"}
+          "protocol", "help", "version", "names", "set"}
+#: The commands --dry-run answers, and --now.
+_DRY = {"use", "auto", "order", "set"}
 
 
 class Usage(Exception):
@@ -150,6 +156,11 @@ def run(words: list[str], options: dict[str, Any], as_json: bool) -> dict[str, A
     verb = words[0] if words else "list"
     rest = words[1:]
     group = options.get("--group")
+    dry = bool(options.get("--dry-run"))
+    if dry and verb not in _DRY:
+        raise Usage("--dry-run goes with use, auto on, order or set.")
+    if options.get("--now") and verb != "auto":
+        raise Usage("--now goes with auto on.")
     if verb == "protocol":
         _expect(words, 1, "protocol --json")
         return ops.protocol()
@@ -160,7 +171,12 @@ def run(words: list[str], options: dict[str, Any], as_json: bool) -> dict[str, A
                                               bool(options.get("--refresh"))))
     if verb == "use":
         _expect(words, 2, "use NAME")
-        return _locked(lambda store: ops.use(store, rest[0], by_hand=True))
+        return _locked(lambda store: ops.use(store, rest[0], by_hand=True, dry_run=dry))
+    if verb == "set":
+        if len(rest) != 1 or not options["--field"]:
+            raise Usage("Usage: codex-switch set NAME --field K=V...")
+        fields = _fields(options["--field"])
+        return _locked(lambda store: ops.set_fields(store, rest[0], fields, dry_run=dry))
     if verb == "add":
         method = options.get("--method")
         if not method or rest:
@@ -183,17 +199,21 @@ def run(words: list[str], options: dict[str, Any], as_json: bool) -> dict[str, A
     if verb == "order":
         by_kind = rest if options.get("--by-kind") else None
         return _locked(lambda store: ops.order(store, group=group, ids=[] if by_kind is not None else rest,
-                                               by_kind=by_kind))
+                                               by_kind=by_kind, dry_run=dry))
     if verb == "auto":
         if rest and rest[0] == "5-hour":
             if len(rest) > 2:
                 raise Usage("Usage: codex-switch auto 5-hour [on|off] [--group G]")
             value = _onoff(rest[1] if len(rest) > 1 else None)
-            return _locked(lambda store: ops.auto(store, group=group, setting="five_hour", value=value))
+            if options.get("--now"):
+                raise Usage("--now goes with auto on.")
+            return _locked(lambda store: ops.auto(store, group=group, setting="five_hour", value=value, dry_run=dry))
         if len(rest) > 1:
-            raise Usage("Usage: codex-switch auto [on|off] [--group G]")
+            raise Usage("Usage: codex-switch auto [on|off] [--group G] [--now]")
         value = _onoff(rest[0] if rest else None)
-        return _locked(lambda store: ops.auto(store, group=group, setting="auto", value=value))
+        if options.get("--now") and value is not True:
+            raise Usage("--now goes with auto on.")
+        return _locked(lambda store: ops.auto(store, group=group, setting="auto", value=value, dry_run=dry))
     if verb == "group":
         if not rest:
             return _locked(lambda store: {"notes": live.sync(store), "groups": ops.groups_view(store),
@@ -300,6 +320,16 @@ def human(verb: str, result: dict[str, Any]) -> str:
     if "groups" in result and verb == "group":
         return "\n".join(f"{'*' if group['active'] else ' '} {group['name']:<10} {group['accounts']} account(s), "
                          f"rotation {'on' if group['auto'] else 'off'}" for group in result["groups"])
+    if "would" in result:
+        would = result["would"]
+        lines = [result.get("message") or ""]
+        if would.get("name"):
+            lines.append(f"Codex would use {would['name']}, on {would.get('model') or 'its own default model'}, "
+                         f"rotation {'on' if would.get('rotation') else 'off'}.")
+        reached = [each for each in would.get("sessions") or [] if each.get("reached")]
+        if would.get("sessions"):
+            lines.append(f"{len(would['sessions'])} Codex session(s) run, {len(reached)} of them brought along.")
+        return "\n".join(line for line in lines + list(result.get("notes") or []) if line)
     if "flow" in result:
         flow = result["flow"]
         return " ".join(str(part) for part in (flow.get("state"), flow.get("url") or "", flow.get("code") or "",

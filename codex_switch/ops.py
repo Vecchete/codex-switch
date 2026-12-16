@@ -6,11 +6,12 @@ import concurrent.futures
 import json
 import os
 import re
+import shutil
 import urllib.error
 import urllib.request
 from typing import Any
 
-from . import PROTOCOL, VERSION, commit, daemon, files, live, rotation, sessions, timers, usage
+from . import PROTOCOL, VERSION, commit, daemon, files, live, models, rotation, sessions, timers, usage
 from .files import Refused, mask
 from .identity import api_key_auth, describe
 from .store import KINDS, Store, now
@@ -36,7 +37,11 @@ METHODS = [
                  "advanced": True}]},
 ]
 CAPABILITIES = ["groups", "copies", "login", "add", "renew", "usage", "auto", "five-hour", "order", "rename",
-                "refresh"]
+                "refresh", "set", "model-set", "owns-models", "auto-now", "dry-run"]
+#: The fields `set` changes, a gateway key's alone: its own model (default_model, which `add` calls model), its
+#: efforts, its catalog, and the models it serves.
+SET_FIELDS = ("default_model", "model", "model_reasoning_effort", "plan_mode_reasoning_effort", "model_catalog_json",
+              "models")
 REFRESH_AFTER = 7 * 86400
 _KEY = re.compile(r"^[\x21-\x7e]{8,1024}$")
 _MODEL = re.compile(r"^[\x21-\x7e]{1,200}$")
@@ -118,7 +123,42 @@ def view(store: Store, account: dict[str, Any], reading: dict[str, Any], positio
             "words": words, "limits": reading.get("windows") or [], "budget": reading.get("budget"),
             "reading": {"at": reading.get("at"), "source": reading.get("source") or "", "error": reading.get("error")},
             "facts": [fact for fact in facts if fact.get("at") or fact.get("value")],
-            "removable": not is_live, "renamable": True}
+            "removable": not is_live, "renamable": True,
+            "models": models.shown_models(account), "default_model": models.default_of(account)}
+
+
+def list_reading(store: Store, name: str, accounts: list[dict[str, Any]] | None = None, *, refresh: bool = False,
+                 state: dict[str, Any] | None = None) -> tuple[models.Reading, dict[str, bool]]:
+    """The list of group *name*, *accounts* in its order: its model and the accounts that serve it, and which of its
+    accounts can take requests now."""
+    state = state if state is not None else store.state()
+    group = store.group(state, name)
+    accounts = store.accounts(name) if accounts is None else accounts
+    found = readings(store, accounts, refresh=refresh)
+    usable = {account["id"]: rotation.room(account, found.get(account["id"], {}),
+                                            five_hour=bool(group.get("five_hour")))[0] for account in accounts}
+    return models.read(accounts, live.own_model(state), models.catalog()), usable
+
+
+def setting(reading: models.Reading, ident: str) -> Any:
+    """What rotation writes as Codex's model on the account *ident*: the list's model in its name, or the person's
+    own where it writes none."""
+    name = reading.names.get(ident, "")
+    return live.OWN if name == "" else name
+
+
+def waiting(reading: models.Reading, usable: dict[str, bool], auto: bool) -> str | None:
+    """With rotation on and no account that serves the list's model with room: that model, "" for a list without one.
+    None otherwise."""
+    if not auto or not reading.names or models.target(reading, usable) is not None:
+        return None
+    return reading.model or ""
+
+
+def nothing_serves(name: str, reading: models.Reading) -> str:
+    if reading.model:
+        return f"No account of group {name} that serves {reading.model} has room now."
+    return f"No account of group {name} has room now."
 
 
 def groups_view(store: Store) -> list[dict[str, Any]]:
@@ -127,10 +167,16 @@ def groups_view(store: Store) -> list[dict[str, Any]]:
     for account in store.accounts():
         counts[account["group"]] = counts.get(account["group"], 0) + 1
     names = sorted(set(state["groups"]) | set(counts), key=lambda name: (name != "own", name))
-    return [{"name": name, "active": name == state["active_group"], "auto": bool(store.group(state, name)["auto"]),
-             "five_hour": bool(store.group(state, name)["five_hour"]),
-             "order": "own" if isinstance(store.group(state, name).get("order"), list) else "kind",
-             "accounts": counts.get(name, 0)} for name in names]
+    shown = []
+    for name in names:
+        group = store.group(state, name)
+        reading, usable = list_reading(store, name, state=state)
+        shown.append({"name": name, "active": name == state["active_group"], "auto": bool(group["auto"]),
+                      "five_hour": bool(group["five_hour"]),
+                      "order": "own" if isinstance(group.get("order"), list) else "kind",
+                      "accounts": counts.get(name, 0), "model": reading.model, "model_resolved": reading.resolved,
+                      "serving": reading.serving, "waiting": waiting(reading, usable, bool(group["auto"]))})
+    return shown
 
 
 def listing(store: Store, *, group: str | None, all_groups: bool, refresh: bool) -> dict[str, Any]:
@@ -175,7 +221,106 @@ def _after_switch(store: Store, notes: list[str], *, wait: bool = False) -> None
                      "each stops at its next sign-in renewal. Restart it, or `codex resume`.")
 
 
-def use(store: Store, wanted: str, *, by_hand: bool) -> dict[str, Any]:
+def _in_use(state: dict[str, Any], account: dict[str, Any]) -> bool:
+    """Codex uses *account* now: the account in use of the active group, and auth.json holds its login."""
+    group = state["groups"].get(account["group"]) or {}
+    return state["active_group"] == account["group"] and group.get("active") == account["id"] \
+        and live.read() == account.get("auth")
+
+
+def _apply(store: Store, account: dict[str, Any], model: Any, notes: list[str], *, wait: bool = False,
+           say_group: bool = True) -> bool:
+    """Codex on *account* of its group, its group active, with *model* (live.put's). Returns whether anything
+    changed: nothing does when Codex already uses it with that model."""
+    state = store.state()
+    same = _in_use(state, account)
+    if same and live.planned_model(account, state, model) == live.model_now():
+        return False
+    if account.get("signed_out"):
+        raise Refused("signed-out", f"{account['name']}'s sign-in ended: sign in again with "
+                                    f"`codex-switch login start --renew {account['id']}`.")
+    live.put(store, account, state, model=model)
+    if state["active_group"] != account["group"] and say_group:
+        notes.append(f"Group {account['group']} is the active group now.")
+    state["active_group"] = account["group"]
+    group = store.group(state, account["group"])
+    group["active"] = account["id"]
+    group["held"] = None
+    store.save_state(state)
+    if not same:
+        _after_switch(store, notes, wait=wait)
+    return True
+
+
+def route(store: Store, name: str, notes: list[str], *, wait: bool = False) -> dict[str, Any]:
+    """Codex at once on the first account of group *name* that serves its list's model and has room, on that model
+    in its name, also where it stays: rotation turned on, a new first account, a new model of the first one. Nothing
+    moves when none has room, and the answer says which model nothing serves."""
+    reading, usable = list_reading(store, name)
+    ident = models.target(reading, usable)
+    if ident is None:
+        return {"changed": False, "message": nothing_serves(name, reading), "notes": notes}
+    account = store.get(ident)
+    if not _apply(store, account, setting(reading, ident), notes, wait=wait):
+        return {"changed": False, "message": f"Codex uses {account['name']} already.", "notes": notes}
+    model = live.model_now()
+    return {"changed": True, "notes": notes, "message": f"Codex uses {account['name']} from its next session, on "
+                                                       f"{model or 'its own default model'}."}
+
+
+def _planned_route(store: Store, name: str, accounts: list[dict[str, Any]], state: dict[str, Any]) \
+        -> tuple[dict[str, Any] | None, Any, list[str]]:
+    """What route() would do on group *name* were its accounts *accounts* and its state *state*: the account, the
+    model, and what it would say."""
+    reading, usable = list_reading(store, name, accounts, state=state)
+    ident = models.target(reading, usable)
+    if ident is None:
+        return None, live.KEEP, [nothing_serves(name, reading)]
+    return next(account for account in accounts if account["id"] == ident), setting(reading, ident), []
+
+
+def would(store: Store, account: dict[str, Any] | None, model: Any, notes: list[str], *, group: str,
+          auto: bool) -> dict[str, Any]:
+    """The answer of a --dry-run: what the act would do, nothing changed. *account* is the account Codex would use,
+    None for the one it uses now; *model* what live.put would write."""
+    state = store.state()
+    current = next((found for found in store.accounts() if found["id"] == live_id(store)), None)
+    target = account or current
+    switching = target is not None and not _in_use(state, target)
+    before = live.model_now()
+    after = live.planned_model(target, state, model) if target is not None else before
+    return {"changed": False, "message": "Nothing changed: --dry-run says what it would do.", "notes": notes,
+            "would": {"account": target["id"] if target else None, "name": target["name"] if target else None,
+                      "group": group, "rotation": auto, "model": after, "switch": switching,
+                      "sessions": sessions_would(before, after, switching)}}
+
+
+def sessions_would(before: str | None, after: str | None, switching: bool) -> list[dict[str, Any]]:
+    """The Codex sessions that run, and what an act would do to each: where it runs (app-server: on Codex's
+    background app server; tmux, terminal: a session alone; exec: no interactive session), whether codex-switch
+    brings it to the new login (reached), and the model before and after, as Codex reads it from config.toml (None:
+    Codex's own default). A session keeps the model it started on until it starts again: none is reached when the
+    login stays."""
+    found: list[dict[str, Any]] = []
+    try:
+        in_tmux = shutil.which("tmux", path=daemon.search_path()) is not None
+        remote = sessions.remote_installed()
+        for thread in sorted(sessions.server_threads()):
+            found.append({"name": thread, "where": "app-server", "reached": switching, "from": before, "to": after})
+        for session in sessions.lone_sessions():
+            where = ("tmux" if session["tmux"] else "terminal") if session["interactive"] else "exec"
+            thread = session.get("thread") or {}
+            found.append({"name": thread.get("id") or f"pid {session['pid']}", "where": where,
+                          "reached": switching and sessions.reachable(session, in_tmux, remote), "from": before,
+                          "to": after})
+    except OSError:
+        pass
+    return found
+
+
+def use(store: Store, wanted: str, *, by_hand: bool, dry_run: bool = False) -> dict[str, Any]:
+    """Codex on *wanted*, by hand: its group's rotation turns off, and Codex starts on the account's own model, a
+    gateway key's, else the person's own."""
     notes = live.sync(store)
     account = store.get(wanted)
     if account.get("signed_out"):
@@ -183,47 +328,41 @@ def use(store: Store, wanted: str, *, by_hand: bool) -> dict[str, Any]:
                                     f"`codex-switch login start --renew {account['id']}`.")
     state = store.state()
     group = store.group(state, account["group"])
-    current = live.read()
-    if state["active_group"] == account["group"] and group.get("active") == account["id"] \
-            and current == account.get("auth"):
-        if by_hand and group.get("auto") and group.get("held") != account["id"]:
-            group["held"] = account["id"]
-            store.save_state(state)
-        return {"changed": False, "message": f"Codex uses {account['name']} already.", "notes": notes}
-    live.put(store, account, state)
-    moved = state["active_group"] != account["group"]
-    state["active_group"] = account["group"]
-    group["active"] = account["id"]
-    group["held"] = account["id"] if by_hand and group.get("auto") else None
-    store.save_state(state)
-    if moved:
-        notes.append(f"Group {account['group']} is the active group now.")
-    _after_switch(store, notes)
+    turned_off = by_hand and bool(group.get("auto"))
+    said = [f"Rotation is off now in group {account['group']}, since you chose {account['name']} yourself."] \
+        if turned_off else []
+    if dry_run:
+        return would(store, account, live.KEEP, notes + said, group=account["group"],
+                     auto=bool(group.get("auto")) and not turned_off)
+    if turned_off:
+        group["auto"] = False
+        group["held"] = None
+        store.save_state(state)
+        notes += timers.follow(any(each.get("auto") for each in store.state()["groups"].values()))
+    changed = _apply(store, account, live.KEEP, notes)
+    notes += said
+    if not changed:
+        return {"changed": turned_off, "message": f"Codex uses {account['name']} already.", "notes": notes}
     return {"changed": True, "message": f"Codex uses {account['name']} from its next session.", "notes": notes}
 
 
 def group_use(store: Store, name: str) -> dict[str, Any]:
+    """Group *name* active: with rotation on there, its first account that serves its list's model and has room, on
+    that model; else the account it used last, else its first, on its own model."""
     notes = live.sync(store)
     accounts = store.accounts(name)
     if not accounts:
         raise Refused("empty", f"Group {name} has no account: add one to it first.")
     state = store.state()
     group = store.group(state, name)
-    chosen = None
+    chosen, model = None, live.KEEP
     if group.get("auto"):
-        chosen = rotation.best(store, name, readings(store, accounts, refresh=False))
+        chosen, model, _said = _planned_route(store, name, accounts, state)
     if chosen is None:
-        chosen = next((account for account in accounts if account["id"] == group.get("active")), None) or accounts[0]
-    if state["active_group"] == name and group.get("active") == chosen["id"] and live.read() == chosen.get("auth"):
+        chosen, model = next((account for account in accounts if account["id"] == group.get("active")), None) \
+            or accounts[0], live.KEEP
+    if not _apply(store, chosen, model, notes, say_group=False):
         return {"changed": False, "message": f"Group {name} is active already, on {chosen['name']}.", "notes": notes}
-    if chosen.get("signed_out"):
-        raise Refused("signed-out", f"{chosen['name']}'s sign-in ended: sign in again first.")
-    live.put(store, chosen, state)
-    state["active_group"] = name
-    group["active"] = chosen["id"]
-    group["held"] = None
-    store.save_state(state)
-    _after_switch(store, notes)
     return {"changed": True, "message": f"Group {name} is active, on {chosen['name']}.", "notes": notes}
 
 
@@ -418,9 +557,85 @@ def renew(store: Store, wanted: str, secret: str) -> dict[str, Any]:
     store.save(account)
     store.usage_path(account["id"]).unlink(missing_ok=True)
     if live_id(store) == account["id"]:
-        live.put(store, account)
+        # The new key alone: the model Codex runs, rotation's own included, stays.
+        live.put(store, account, model=live.SAME)
         _after_switch(store, notes)
     return {"changed": True, "message": f"{account['name']} has its new key.", "notes": notes}
+
+
+def set_fields(store: Store, wanted: str, fields: dict[str, str], *, dry_run: bool = False) -> dict[str, Any]:
+    """Changes a gateway key's model fields: its own model (default_model, the one a switch to it by hand starts),
+    its efforts, its catalog and the models it serves (models, a JSON array of names). An empty value takes the field
+    away. Then, in the active group, the model that applies at once: with rotation on the list's, a new first key's
+    included; with rotation off the key's new own model, when Codex uses it."""
+    notes = live.sync(store)
+    account = store.get(wanted)
+    if not fields:
+        raise Refused("usage", "Usage: codex-switch set NAME --field K=V...")
+    unknown = [key for key in fields if key not in SET_FIELDS]
+    if unknown:
+        raise Refused("invalid", f"set changes {', '.join(SET_FIELDS)}, not {unknown[0]}.")
+    if account.get("kind") != "gateway-key":
+        raise Refused("invalid", f"{account['name']} is a {KIND_LABELS.get(account.get('kind'), 'login')}: only a "
+                                 "gateway key keeps a model of its own.")
+    given = {("model" if key == "default_model" else key): value.strip() for key, value in fields.items()}
+    if "default_model" in fields and "model" in fields and fields["default_model"].strip() != fields["model"].strip():
+        raise Refused("invalid", "default_model and model are the same field: give one.")
+    changed = json.loads(json.dumps(account))
+    config = dict(changed.get("config") or {})
+    for key, value in given.items():
+        if key == "models":
+            if not value:
+                changed.pop("models", None)
+                continue
+            try:
+                names = json.loads(value)
+            except ValueError:
+                names = None
+            if not isinstance(names, list) or not all(isinstance(name, str) and _MODEL.match(name) for name in names):
+                raise Refused("invalid", 'models is a JSON array of model names, such as ["openai/gpt-6.2-sol"].')
+            changed["models"] = list(dict.fromkeys(names))
+            continue
+        if not value:
+            config.pop(key, None)
+        elif key == "model" and not _MODEL.match(value):
+            raise Refused("invalid", "A model's name is one word of printable characters.")
+        elif key in ("model_reasoning_effort", "plan_mode_reasoning_effort") and not _EFFORT.match(value):
+            raise Refused("invalid", f"{key} is one word, such as medium or high.")
+        elif key == "model_catalog_json" and not (os.path.isabs(value) and os.path.isfile(value)):
+            raise Refused("not-found", f"No model catalog at {value}: give the absolute path of a file.")
+        else:
+            config[key] = value
+    config.pop("model_provider", None)
+    if config:
+        if not changed.get("provider"):
+            raise Refused("invalid", "A model goes with the provider entry that serves it: keep the key again with "
+                                     "--field provider=ENTRY.")
+        changed["config"] = {"model_provider": changed["provider"], **config}
+    else:
+        changed.pop("config", None)
+    differs = changed != account
+    state = store.state()
+    group = store.group(state, account["group"])
+    active = state["active_group"] == account["group"]
+    if dry_run:
+        accounts = [changed if each["id"] == account["id"] else each for each in store.accounts(account["group"])]
+        target, model, said = (None, live.KEEP, [])
+        if active and group.get("auto"):
+            target, model, said = _planned_route(store, account["group"], accounts, state)
+        elif active and group.get("active") == account["id"]:
+            target = changed
+        return would(store, target, model, notes + said, group=account["group"], auto=bool(group.get("auto")))
+    if not differs:
+        return {"changed": False, "message": f"{account['name']} has those already.", "notes": notes}
+    store.save(changed)
+    if active and group.get("auto"):
+        # D2: a new own model of the first key is the list's model now; rotation goes where it is served.
+        notes.append(route(store, account["group"], notes)["message"])
+    elif active and group.get("active") == account["id"]:
+        # D3: Codex uses the key by hand: its new own model applies at once.
+        _apply(store, changed, live.KEEP, notes)
+    return {"changed": True, "message": f"{account['name']} is changed.", "notes": notes}
 
 
 def delete(store: Store, wanted: str) -> dict[str, Any]:
@@ -444,7 +659,8 @@ def rename(store: Store, wanted: str, new: str) -> dict[str, Any]:
     return {"changed": True, "message": f"{old} is {new} now.", "notes": notes}
 
 
-def order(store: Store, *, group: str | None, ids: list[str], by_kind: list[str] | None) -> dict[str, Any]:
+def order(store: Store, *, group: str | None, ids: list[str], by_kind: list[str] | None,
+          dry_run: bool = False) -> dict[str, Any]:
     notes = live.sync(store)
     state = store.state()
     name = group or state["active_group"]
@@ -471,15 +687,29 @@ def order(store: Store, *, group: str | None, ids: list[str], by_kind: list[str]
         settings["order"] = new
     else:
         changed = False
+    if dry_run:
+        ordered = sorted(accounts, key=lambda account: store.position(state, account))
+        account, model, said = _planned_route(store, name, ordered, state) \
+            if settings.get("auto") and name == state["active_group"] else (None, live.KEEP, [])
+        answer = would(store, account, model, notes + said, group=name, auto=bool(settings.get("auto")))
+        answer["order"] = [found["id"] for found in ordered]
+        return answer
     if changed:
         store.save_state(state)
+    if changed and settings.get("auto") and name == store.state()["active_group"]:
+        # A new first account with rotation on: its model is the list's now.
+        result = route(store, name, notes)
+        notes.append(result["message"])
     shown = [account["name"] for account in store.accounts(name)]
     kind = "your order" if isinstance(store.group(store.state(), name).get("order"), list) else "kind"
     return {"changed": changed, "message": f"Group {name}, by {kind}: {', '.join(shown) or 'no account'}.",
             "notes": notes, "order": [account["id"] for account in store.accounts(name)]}
 
 
-def auto(store: Store, *, group: str | None, setting: str, value: bool | None) -> dict[str, Any]:
+def auto(store: Store, *, group: str | None, setting: str, value: bool | None,
+         dry_run: bool = False) -> dict[str, Any]:
+    """Rotation, or the 5-hour limit, on or off in a group. Rotation turned on in the active group moves Codex at
+    once to the first account that serves the list's model and has room, on that model."""
     state = store.state()
     name = group or state["active_group"]
     _check_group(name)
@@ -489,6 +719,12 @@ def auto(store: Store, *, group: str | None, setting: str, value: bool | None) -
         shown = "on" if settings.get(setting) else "off"
         return {"changed": False, "message": f"{words} is {shown} in group {name}.", "notes": [],
                 "auto": settings.get("auto"), "five_hour": settings.get("five_hour")}
+    if dry_run:
+        if setting != "auto" or not value or name != state["active_group"]:
+            return would(store, None, live.KEEP, [], group=name,
+                         auto=value if setting == "auto" else bool(settings.get("auto")))
+        account, model, said = _planned_route(store, name, store.accounts(name), state)
+        return would(store, account, model, said, group=name, auto=True)
     changed = bool(settings.get(setting)) != value
     settings[setting] = value
     if setting == "auto" and not value:
@@ -497,7 +733,12 @@ def auto(store: Store, *, group: str | None, setting: str, value: bool | None) -
     notes: list[str] = []
     if setting == "auto":
         notes += timers.follow(any(group.get("auto") for group in store.state()["groups"].values()))
-    if value and name == store.state()["active_group"]:
+    if value and setting == "auto" and name == store.state()["active_group"]:
+        notes += live.sync(store)
+        result = route(store, name, notes)
+        changed = changed or result["changed"]
+        notes.append(result["message"])
+    elif value and name == store.state()["active_group"]:
         result = watch(store)
         if result["changed"]:
             notes.append(result["message"])
@@ -537,30 +778,28 @@ def follow_switch(store: Store) -> dict[str, Any]:
 
 
 def _rotate(store: Store, notes: list[str]) -> dict[str, Any]:
+    """Rotation's look at the active group: the first account that serves the list's model and has room, when it is
+    another one than the account in use, on the list's model in its name; nothing is written where Codex stays. By
+    kind, the account in use stays while it has room and serves that model, ahead of the others of its kind."""
     state = store.state()
     name = state["active_group"]
     group = store.group(state, name)
     if not group.get("auto"):
         return {"changed": False, "message": f"Rotation is off in group {name}.", "notes": notes}
     accounts = store.accounts(name)
-    found = readings(store, accounts, refresh=True)
+    reading, usable = list_reading(store, name, accounts, refresh=True)
+    ident = models.target(reading, usable)
     current = next((account for account in accounts if account["id"] == group.get("active")), None)
-    if current is not None and rotation.room(current, found.get(current["id"], {}),
-                                             five_hour=bool(group.get("five_hour")))[0]:
-        return {"changed": False, "message": f"{current['name']} has room.", "notes": notes}
-    chosen = rotation.best(store, name, found)
-    if chosen is None:
-        return {"changed": False, "message": f"No account of group {name} has room now.", "notes": notes}
+    if ident is None:
+        return {"changed": False, "message": nothing_serves(name, reading), "notes": notes}
+    chosen = next(account for account in accounts if account["id"] == ident)
+    if current is not None and not isinstance(group.get("order"), list) and usable.get(current["id"]) \
+            and current["id"] in reading.names and current.get("kind") == chosen.get("kind"):
+        chosen = current
     if current is not None and chosen["id"] == current["id"]:
         return {"changed": False, "message": f"{current['name']} has room.", "notes": notes}
-    live.put(store, chosen)
-    state = store.state()
-    group = store.group(state, name)
-    group["active"] = chosen["id"]
-    group["held"] = None
-    store.save_state(state)
-    left = f"{current['name']} has no room left: " if current is not None else ""
-    _after_switch(store, notes, wait=True)
+    _apply(store, chosen, setting(reading, chosen["id"]), notes, wait=True)
+    left = f"{current['name']} has no room left: " if current is not None and not usable.get(current["id"]) else ""
     return {"changed": True, "message": f"{left}Codex uses {chosen['name']} from its next session.",
             "notes": notes}
 

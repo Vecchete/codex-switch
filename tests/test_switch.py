@@ -7,11 +7,12 @@ import os
 import re
 import stat
 import subprocess
+import sys
 import time
 import unittest
 from pathlib import Path
 
-from support import AppServer, Rig, api_key, chatgpt
+from support import ROOT, AppServer, Rig, api_key, chatgpt
 
 GATEWAY_CONFIG = """model = "gpt-5-codex"
 model_provider = "gateway"
@@ -462,13 +463,28 @@ class Carried(Rig):
         self.assertEqual(self.config.read_text(), self.original)
         self.assertEqual(self.live()["tokens"]["account_id"], "acct-ana")
 
-    def test_rotation_reaches_the_key_whole(self):
+    def test_rotation_reaches_a_key_that_serves_the_list_model_whole_on_that_model(self):
         self.add_key()
+        self.call("set", "llm", "--field", 'models=["gateway-model", "gpt-5.5"]')
         self.vendor.windows("access-ana-1", 10, 20)
         self.call("auto", "on")
         self.vendor.windows("access-ana-1", 100, 40)
         self.assertTrue(self.call("watch", env=self.later())["changed"])
-        self.assertEqual(self.top(), self.carried())
+        self.assertEqual(self.top(), {**self.carried(), "model": "gpt-5.5"},
+                         "its provider and efforts, the list's model")
+        self.call("use", "ana")
+        self.assertEqual(self.config.read_text(), self.original)
+
+    def test_rotation_never_reaches_a_key_that_serves_another_model(self):
+        self.add_key()
+        self.vendor.windows("access-ana-1", 10, 20)
+        self.call("auto", "on")
+        self.vendor.windows("access-ana-1", 100, 40)
+        answer = self.call("watch", env=self.later())
+        self.assertFalse(answer["changed"])
+        self.assertEqual(answer["message"], "No account of group own that serves gpt-5.5 has room now.")
+        self.assertEqual(self.config.read_text(), self.original)
+        self.assertEqual(self.call("group")["groups"][0]["waiting"], "gpt-5.5")
 
     def test_a_model_picked_on_the_key_stays_with_it(self):
         self.add_key("--switch")
@@ -593,11 +609,25 @@ class Rotation(Rig):
         self.assertFalse(self.call("watch")["changed"])
         self.assertEqual(self.live()["tokens"]["account_id"], "acct-ana")
 
-    def test_rotation_never_leaves_an_account_with_room_for_one_earlier_in_the_order(self):
+    def test_rotation_keeps_to_the_first_account_with_room_in_the_order(self):
         self.call("order", "bob", "ana")
-        self.call("auto", "on")
-        self.assertFalse(self.call("watch", env=self.later())["changed"])
+        self.assertEqual(self.live()["tokens"]["account_id"], "acct-ana", "with rotation off an order moves nothing")
+        self.assertTrue(self.call("auto", "on")["changed"])
+        self.assertEqual(self.live()["tokens"]["account_id"], "acct-bob", "rotation on goes to the first at once")
+        self.vendor.windows("access-bob-1", 100, 40)
+        self.assertTrue(self.call("watch", env=self.later())["changed"])
         self.assertEqual(self.live()["tokens"]["account_id"], "acct-ana")
+        self.vendor.windows("access-bob-1", 10, 40)
+        self.assertTrue(self.call("watch", env=self.later(80))["changed"], "back to bob once it has room again")
+        self.assertEqual(self.live()["tokens"]["account_id"], "acct-bob")
+
+    def test_by_kind_the_account_in_use_stays_while_it_has_room(self):
+        self.call("auto", "on")
+        self.vendor.windows("access-ana-1", 100, 40)
+        self.assertTrue(self.call("watch", env=self.later())["changed"])
+        self.vendor.windows("access-ana-1", 10, 40)
+        self.assertFalse(self.call("watch", env=self.later(80))["changed"], "bob has room: a sign-in as ana is")
+        self.assertEqual(self.live()["tokens"]["account_id"], "acct-bob")
 
     def test_no_account_with_room_stays_where_it_is(self):
         self.call("auto", "on")
@@ -607,12 +637,17 @@ class Rotation(Rig):
         self.assertFalse(answer["changed"])
         self.assertEqual(self.live()["tokens"]["account_id"], "acct-ana")
 
-    def test_a_switch_by_hand_is_held_while_rotation_is_on(self):
+    def test_a_switch_by_hand_turns_rotation_off_and_says_so(self):
         self.call("auto", "on")
-        self.call("use", "bob")
-        self.assertEqual(self.call("list")["held"], self.kept("bob")["id"])
-        self.call("auto", "off")
+        answer = self.call("use", "bob")
+        self.assertIn("Rotation is off now in group own, since you chose bob yourself.", answer["notes"])
+        self.assertFalse(self.call("group")["groups"][0]["auto"])
         self.assertIsNone(self.call("list")["held"])
+        self.vendor.windows("access-bob-1", 100, 40)
+        self.assertFalse(self.call("watch", env=self.later())["changed"], "rotation stays off")
+        self.assertEqual(self.call("use", "bob")["notes"], [], "said once, when it turned off")
+        done = self.run_switch("ana")
+        self.assertNotIn("Rotation is off now", done.stdout, "rotation was off already")
 
     def test_the_vendor_is_read_no_more_often_than_its_rule(self):
         self.call("list", "--refresh")
@@ -680,6 +715,275 @@ class Budgets(Rig):
         answer = self.call("watch", env=self.later(130))
         self.assertTrue(answer["changed"], answer)
         self.assertEqual(self.live(), api_key(team("b")))
+
+
+MODEL_SETS_CONFIG = """[model_providers.llm]
+name = "LLM gateway"
+base_url = "{0}/v1"
+wire_api = "responses"
+"""
+TERRA, SOL, LUNA = "openai/gpt-6.1-terra", "openai/gpt-6.2-sol", "openai/gpt-6-luna"
+HYDROGEN = "vertex_ai/gemini-4-hydrogen"
+EVERY = [SOL, TERRA, LUNA, HYDROGEN]
+
+
+class ModelSets(Rig):
+    """A group is a list: its first account gives the model it runs, rotation keeps that model and moves only to an
+    account that serves it, a switch by hand starts the account's own and turns rotation off."""
+
+    def setUp(self):
+        super().setUp()
+        self.config = self.codex_home / "config.toml"
+        self.config.write_text(MODEL_SETS_CONFIG.format(self.vendor.url))
+        for which, default, served in (("1", TERRA, EVERY), ("2", HYDROGEN, EVERY), ("3", SOL, [SOL, LUNA])):
+            self.vendor.budgets[team(which)] = {"spend": 1.0, "max_budget": 50}
+            self.call("add", "--method", "gateway-key", "--name", f"team{which}", "--group", "proxy",
+                      "--field", f"base_url={self.vendor.url}/v1", "--field", "provider=llm",
+                      "--field", f"model={default}", stdin=team(which) + "\n")
+            self.call("set", f"team{which}", "--field", f"models={json.dumps(served)}")
+        self.call("group", "use", "proxy")
+
+    def model(self) -> str | None:
+        found = re.search(r'^model = "([^"]*)"$', self.config.read_text().split("\n[", 1)[0], re.M)
+        return found.group(1) if found else None
+
+    def spend(self, which: str) -> None:
+        self.vendor.budgets[team(which)] = {"spend": 60.0, "max_budget": 50}
+
+    def group(self) -> dict:
+        return next(group for group in self.call("group")["groups"] if group["name"] == "proxy")
+
+    def ids(self) -> dict[str, str]:
+        return {name: account["id"] for name, account in self.accounts().items()}
+
+    def in_use(self) -> str:
+        return {ident: name for name, ident in self.ids().items()}[self.call("list")["active"]]
+
+    def test_list_gives_the_list_model_and_the_accounts_that_serve_it(self):
+        group, ids, listed = self.group(), self.ids(), self.accounts()
+        self.assertEqual((group["model"], group["model_resolved"], group["waiting"]), (TERRA, TERRA, None))
+        self.assertEqual(group["serving"], [ids["team1"], ids["team2"]], "team3 may not use Terra")
+        self.assertEqual((listed["team3"]["default_model"], listed["team3"]["models"]), (SOL, [SOL, LUNA]))
+        self.assertEqual((self.in_use(), self.model()), ("team1", TERRA), "a group used: its first key on its model")
+        capabilities = set(self.call("protocol")["capabilities"])
+        self.assertTrue({"set", "model-set", "owns-models", "auto-now", "dry-run"} <= capabilities, capabilities)
+
+    def test_rotation_keeps_the_list_model_in_the_name_of_each_key(self):
+        self.call("auto", "on", "--now")
+        self.spend("1")
+        answer = self.call("watch", env=self.later(70))
+        self.assertTrue(answer["changed"], answer)
+        self.assertEqual((self.in_use(), self.model()), ("team2", TERRA), "Terra on team2, never its own Hydrogen")
+
+    def test_rotation_waits_when_nothing_that_serves_the_list_model_has_room(self):
+        self.call("auto", "on", "--now")
+        self.spend("1")
+        self.spend("2")
+        answer = self.call("watch", env=self.later(70))
+        self.assertFalse(answer["changed"])
+        self.assertEqual(answer["message"], f"No account of group proxy that serves {TERRA} has room now.")
+        self.assertEqual((self.in_use(), self.model(), self.group()["waiting"]), ("team1", TERRA, TERRA),
+                         "team3 has room but may not use Terra")
+        self.call("use", "team3")
+        self.assertIsNone(self.group()["waiting"], "rotation off waits for nothing")
+
+    def test_a_switch_by_hand_starts_the_key_own_model_and_turns_rotation_off(self):
+        self.call("auto", "on", "--now")
+        answer = self.call("use", "team3")
+        self.assertIn("Rotation is off now in group proxy, since you chose team3 yourself.", answer["notes"])
+        self.assertEqual((self.in_use(), self.model(), self.group()["auto"]), ("team3", SOL, False))
+
+    def test_rotation_turned_on_goes_at_once_to_the_list_model_also_where_codex_stays(self):
+        self.call("use", "team3")
+        self.assertTrue(self.call("auto", "on", "--now")["changed"])
+        self.assertEqual((self.in_use(), self.model()), ("team1", TERRA))
+        self.call("use", "team2")
+        self.assertEqual(self.model(), HYDROGEN)
+        self.spend("1")
+        self.call("list", "--refresh", env=self.later(70))
+        self.assertTrue(self.call("auto", "on", "--now")["changed"])
+        self.assertEqual((self.in_use(), self.model()), ("team2", TERRA), "team1 has no room: team2, on Terra")
+        self.assertEqual(self.call("auto", "on", status=0)["changed"], False)
+        self.assertEqual(self.call("auto", "off", "--now", status=2)["error"]["code"], "usage")
+
+    def test_a_new_first_key_brings_its_model_with_rotation_on_alone(self):
+        ids = self.ids()
+        self.call("order", "--group", "proxy", "team3")
+        self.assertEqual((self.in_use(), self.model()), ("team1", TERRA), "rotation off: nothing moves")
+        self.call("order", "--group", "proxy", "team1")
+        self.call("auto", "on", "--now")
+        self.call("order", "--group", "proxy", "team3")
+        self.assertEqual((self.in_use(), self.model()), ("team3", SOL))
+        self.assertEqual(self.group()["serving"], [ids["team3"], ids["team1"], ids["team2"]])
+
+    def test_a_new_model_of_the_first_key_applies_at_once_with_rotation_on(self):
+        self.call("auto", "on", "--now")
+        self.call("set", "team1", "--field", f"default_model={LUNA}")
+        self.assertEqual((self.in_use(), self.model(), self.group()["model"]), ("team1", LUNA, LUNA))
+        self.spend("1")
+        self.call("watch", env=self.later(70))
+        self.assertEqual((self.in_use(), self.model()), ("team2", LUNA))
+        self.call("set", "team1", "--field", f"default_model={SOL}")
+        self.assertEqual((self.in_use(), self.model()), ("team2", SOL), "the list's new model, where Codex runs")
+
+    def test_a_new_model_of_the_key_used_by_hand_applies_at_once(self):
+        self.call("use", "team3")
+        self.call("set", "team3", "--field", f"default_model={LUNA}")
+        self.assertEqual(self.model(), LUNA)
+        self.call("set", "team3", "--field", "default_model=")
+        self.assertIsNone(self.model(), "its own model taken away: the person's, none here")
+        self.assertIsNone(self.accounts()["team3"]["default_model"])
+
+    def test_a_new_model_of_a_key_rotation_runs_counts_at_its_next_use(self):
+        self.call("auto", "on", "--now")
+        self.spend("1")
+        self.call("watch", env=self.later(70))
+        self.call("set", "team2", "--field", f"default_model={LUNA}")
+        self.assertEqual((self.in_use(), self.model()), ("team2", TERRA))
+        self.call("use", "team2")
+        self.assertEqual(self.model(), LUNA)
+
+    def test_a_new_secret_of_the_key_in_use_keeps_the_model_rotation_runs(self):
+        self.call("auto", "on", "--now")
+        self.spend("1")
+        self.call("watch", env=self.later(70))
+        self.vendor.budgets[team("5")] = {"spend": 1.0, "max_budget": 50}
+        self.call("renew", "team2", stdin=team("5") + "\n")
+        self.assertEqual((self.in_use(), self.model()), ("team2", TERRA), "the new key alone")
+        self.assertEqual(self.live(), api_key(team("5")))
+
+    def test_a_model_picked_on_a_key_becomes_its_own_and_one_written_here_does_not(self):
+        self.call("auto", "on", "--now")
+        self.spend("1")
+        self.call("watch", env=self.later(70))
+        self.call("list")
+        self.assertEqual(self.kept("team2")["config"]["model"], HYDROGEN, "rotation's Terra is no pick")
+        self.config.write_text(self.config.read_text().replace(f'"{TERRA}"', f'"{LUNA}"'))
+        self.call("list")
+        self.assertEqual(self.kept("team2")["config"]["model"], LUNA, "the person's pick is team2's own now")
+
+    def test_set_changes_a_key_model_fields_alone(self):
+        for field in ("base_url=https://elsewhere.example.com", "provider=other", "models=not-json", "models=[1]",
+                      "model_reasoning_effort=Very High"):
+            self.assertEqual(self.call("set", "team1", "--field", field, status=1)["error"]["code"], "invalid", field)
+        self.assertEqual(self.call("set", "team1", "--field", "secret=x", status=2)["error"]["code"], "usage")
+        self.assertEqual(self.call("set", "team1", status=2)["error"]["code"], "usage")
+        self.call("add", "--method", "auth-json", "--group", "own", stdin=json.dumps(chatgpt("ana@example.com")) + "\n")
+        for field in (f"default_model={SOL}", f"models={json.dumps([SOL])}"):
+            answer = self.call("set", "ana", "--field", field, status=1)
+            self.assertEqual(answer["error"]["code"], "invalid", "a sign-in keeps no model of its own")
+        self.vendor.budgets[team("4")] = {"spend": 1.0, "max_budget": 50}
+        self.call("add", "--method", "gateway-key", "--name", "bare", "--group", "own",
+                  "--field", f"base_url={self.vendor.url}/v1", stdin=team("4") + "\n")
+        answer = self.call("set", "bare", "--field", f"default_model={SOL}", status=1)
+        self.assertEqual(answer["error"]["code"], "invalid", "a model goes with its provider entry")
+        self.assertTrue(self.call("set", "bare", "--field", f"models={json.dumps([SOL])}")["changed"])
+        self.assertFalse(self.call("set", "bare", "--field", f"models={json.dumps([SOL])}")["changed"])
+        self.assertEqual(self.accounts()["bare"]["models"], [SOL])
+        self.call("set", "bare", "--field", "models=")
+        self.assertEqual(self.accounts()["bare"]["models"], ["openai"], "a key that names nothing")
+
+    def test_a_dry_run_says_what_it_would_do_and_changes_nothing(self):
+        self.call("auto", "on", "--now")
+        before = (self.config.read_bytes(), (self.store / "state.json").read_bytes(), self.auth_path.read_bytes())
+        ids = self.ids()
+        use = self.call("use", "team3", "--dry-run")
+        self.assertEqual((use["changed"], use["would"]["account"], use["would"]["model"], use["would"]["rotation"],
+                          use["would"]["switch"]), (False, ids["team3"], SOL, False, True))
+        self.assertIsInstance(use["would"]["sessions"], list)
+        self.assertIn("Rotation is off now in group proxy, since you chose team3 yourself.", use["notes"])
+        order = self.call("order", "--group", "proxy", "team3", "--dry-run")
+        self.assertEqual((order["would"]["account"], order["would"]["model"]), (ids["team3"], SOL))
+        self.assertEqual(order["order"], [ids["team3"], ids["team1"], ids["team2"]])
+        default = self.call("set", "team1", "--field", f"default_model={LUNA}", "--dry-run")
+        self.assertEqual((default["would"]["account"], default["would"]["model"]), (ids["team1"], LUNA))
+        self.assertEqual(self.call("auto", "on", "--now", "--dry-run")["would"]["model"], TERRA)
+        self.assertEqual((self.config.read_bytes(), (self.store / "state.json").read_bytes(),
+                          self.auth_path.read_bytes()), before)
+        self.assertEqual(self.call("list", "--dry-run", status=2)["error"]["code"], "usage")
+        done = self.run_switch("use", "team3", "--dry-run")
+        self.assertIn("Codex would use team3, on openai/gpt-6.2-sol, rotation off.", done.stdout)
+
+
+class CodexCatalog(Rig):
+    """A sign-in serves OpenAI's models by Codex's own catalog, whose first model is Codex's own default."""
+
+    def setUp(self):
+        super().setUp()
+        self.config = self.codex_home / "config.toml"
+        self.config.write_text(MODEL_SETS_CONFIG.format(self.vendor.url))
+        (self.codex_home / "models_cache.json").write_text(json.dumps({"models": [
+            {"slug": "gpt-6.1-terra", "priority": 4, "visibility": "list"},
+            {"slug": "gpt-6.2-sol", "priority": 2, "visibility": "list"},
+            {"slug": "gpt-hidden", "priority": 1, "visibility": "hide"}]}))
+        self.set_live(chatgpt("ana@example.com"))
+        self.call("list")
+        self.vendor.budgets[team("1")] = {"spend": 1.0, "max_budget": 50}
+        self.call("add", "--method", "gateway-key", "--name", "team1", "--field", f"base_url={self.vendor.url}/v1",
+                  "--field", "provider=llm", "--field", f"model={TERRA}", stdin=team("1") + "\n")
+        self.call("set", "team1", "--field", f"models={json.dumps([SOL, TERRA])}")
+        self.vendor.windows("access-ana-1", 10, 20)
+
+    def model(self) -> str | None:
+        found = re.search(r'^model = "([^"]*)"$', self.config.read_text().split("\n[", 1)[0], re.M)
+        return found.group(1) if found else None
+
+    def test_codex_own_default_leads_a_list_of_a_sign_in_and_rotation_keeps_it(self):
+        group = self.call("group")["groups"][0]
+        ids = {name: account["id"] for name, account in self.accounts().items()}
+        self.assertEqual((group["model"], group["model_resolved"]), ("gpt-6.2-sol", "gpt-6.2-sol"))
+        self.assertEqual(group["serving"], [ids["ana"], ids["team1"]])
+        self.assertEqual(self.accounts()["ana"]["models"], ["openai"])
+        self.call("auto", "on", "--now")
+        self.vendor.windows("access-ana-1", 100, 40)
+        self.assertTrue(self.call("watch", env=self.later())["changed"])
+        self.assertEqual(self.model(), SOL, "Codex's default in the key's own name")
+        self.vendor.windows("access-ana-1", 10, 40)
+        self.assertTrue(self.call("watch", env=self.later(80))["changed"])
+        self.assertIsNone(self.model(), "back on the sign-in: Codex's own default, nothing written")
+
+    def test_a_sign_in_again_keeps_the_model_rotation_runs(self):
+        self.call("order", "team1", "ana")
+        self.call("auto", "on", "--now")
+        self.vendor.budgets[team("1")] = {"spend": 60.0, "max_budget": 50}
+        self.assertTrue(self.call("watch", env=self.later(70))["changed"])
+        flow = self.call("login", "start", "--renew", "ana")["flow"]
+        self.wait_for(lambda: self.call("login", "state", flow["id"])["flow"]["state"] == "device-code")
+        (self.fake / "approve").write_text("ana@example.com")
+        self.wait_for(lambda: self.call("login", "state", flow["id"])["flow"]["state"] == "done")
+        self.assertEqual(self.model(), "gpt-6.1-terra")
+
+    def test_a_sign_in_takes_a_key_model_in_its_own_name_and_keeps_a_pick_as_the_persons(self):
+        self.call("order", "team1", "ana")
+        self.call("auto", "on", "--now")
+        self.assertEqual(self.model(), TERRA)
+        self.vendor.budgets[team("1")] = {"spend": 60.0, "max_budget": 50}
+        self.assertTrue(self.call("watch", env=self.later(70))["changed"])
+        self.assertEqual(self.model(), "gpt-6.1-terra", "Terra under the sign-in's own name")
+        self.config.write_text(self.config.read_text().replace('"gpt-6.1-terra"', '"gpt-6.2-sol"'))
+        self.call("list")
+        self.call("use", "team1")
+        self.call("use", "ana")
+        self.assertEqual(self.model(), "gpt-6.2-sol", "the model picked on the sign-in is the person's own")
+        (self.codex_home / "models_cache.json").unlink()
+        ids = {name: account["id"] for name, account in self.accounts().items()}
+        self.assertEqual(self.call("group")["groups"][0]["serving"], [ids["team1"], ids["ana"]],
+                         "without Codex's catalog a sign-in serves OpenAI's models in their own names")
+        self.call("set", "team1", "--field", f"default_model={HYDROGEN}")
+        self.assertEqual(self.call("group")["groups"][0]["serving"], [ids["team1"]], "and no other vendor's")
+
+
+class NameRule(unittest.TestCase):
+    def test_two_names_are_one_model_at_one_version(self):
+        sys.path.insert(0, str(ROOT))
+        from codex_switch import models
+        for first, second in (("openai/gpt-6.2-sol", "gpt-6.2-sol"), ("gpt-6.2-sol-2026-11-01", "GPT-6.2-Sol"),
+                              ("vertex_ai/gemini-4-hydrogen@001", "gemini-4-hydrogen"),
+                              ("gpt-6.2-sol-v2", "gpt-6.2-sol")):
+            self.assertTrue(models.same_model(first, second), (first, second))
+        for first, second in (("gpt-6.2-sol", "gpt-6.3-sol"), ("gpt-6.2-sol", "gpt-6.2-sol-mini"),
+                              ("vertex_ai/gemini-4-hydrogen", "vertex_ai/gemini-4-neon"), ("gpt-6.2-sol", None)):
+            self.assertFalse(models.same_model(first, second), (first, second))
 
 
 class Renewal(Rig):
