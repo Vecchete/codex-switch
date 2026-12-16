@@ -43,6 +43,10 @@ EFFORTS = ("model_reasoning_effort", "plan_mode_reasoning_effort")
 WRITTEN = "model_written"
 #: The efforts it left there then: those rotation lends a key are no pick of the person's.
 EFFORTS_WRITTEN = "efforts_written"
+#: The person's own values of CARRIED keys a program gave (`own`) where none is kept aside yet: each the value, None for
+#: none, and what config.toml held then. The next write of the key keeps the value aside in place of what config.toml
+#: holds, unless that changed since, as a pick of the person's.
+OWN_VALUES = "own_values"
 
 
 class _Choice:
@@ -296,11 +300,22 @@ def _keep_choices(account: dict[str, Any], state: dict[str, Any]) -> tuple[bool,
     return changed, aside
 
 
+def _own_or(own: dict[str, Any] | None, key: str, now: str | None) -> str | None:
+    """What to keep aside for *key*, which config.toml holds as *now*: the person's own value a program gave (*own*,
+    OWN_VALUES), unless config.toml holds another one than it did then, else *now*."""
+    given = own.get(key) if isinstance(own, dict) else None
+    if isinstance(given, dict) and given.get("seen") == now:
+        return given.get("value")
+    return now
+
+
 def carried(text: str, account: dict[str, Any], before: dict[str, Any], model: Any = KEEP,
-            efforts: dict[str, str | None] | None = None) -> tuple[str, dict[str, Any]]:
+            efforts: dict[str, str | None] | None = None,
+            own: dict[str, Any] | None = None) -> tuple[str, dict[str, Any]]:
     """*text* with the values *account* carries, and the keys an earlier account carried back to what they held
     before. *model* is KEEP for the model *account* carries, OWN for the person's own, SAME for the one Codex reads
     now, or the model to write. *efforts*, when given, are written in place of the account's own, None for none.
+    *own* are the person's own values a program gave (OWN_VALUES), kept aside in place of what *text* holds.
     Returns it, and what to remember of the values before while *account* is in use."""
     wanted: dict[str, Any] = dict(config_of(account))
     if model is not KEEP:
@@ -315,7 +330,7 @@ def carried(text: str, account: dict[str, Any], before: dict[str, Any], model: A
             if key in before:
                 after[key] = before[key]
         elif key in wanted:
-            after[key] = before[key] if key in before else top_value(text, key)
+            after[key] = before[key] if key in before else _own_or(own, key, top_value(text, key))
             text = with_top_value(text, key, wanted[key])
         elif key in before:
             text = with_top_value(text, key, before[key])
@@ -372,6 +387,33 @@ def own_model(state: dict[str, Any]) -> str | None:
     return top_value(config_text(), "model")
 
 
+def give_own(store: Store, values: dict[str, str | None], *, dry_run: bool = False) \
+        -> tuple[bool, dict[str, str | None]]:
+    """The person's own *values* of CARRIED keys, None for none, as a program gives them: in place of those kept aside,
+    else kept for the next write of each key (OWN_VALUES). config.toml stays as it is. Returns whether anything
+    changed, and the person's own values as codex-switch then holds them."""
+    state = store.state()
+    text = config_text()
+    found, given = state.get(BEFORE), state.get(OWN_VALUES)
+    before: dict[str, Any] = found if isinstance(found, dict) else {}
+    own: dict[str, Any] = given if isinstance(given, dict) else {}
+    new_before, new_own = dict(before), dict(own)
+    for key, value in values.items():
+        if key in new_before:
+            new_before[key] = value
+        else:
+            new_own[key] = {"value": value, "seen": top_value(text, key)}
+    changed = new_before != before or new_own != own
+    if changed and not dry_run:
+        if new_before:
+            state[BEFORE] = new_before
+        if new_own:
+            state[OWN_VALUES] = new_own
+        store.save_state(state)
+    return changed, {key: new_before[key] if key in new_before else _own_or(new_own, key, top_value(text, key))
+                     for key in CARRIED}
+
+
 def model_now() -> str | None:
     """The model Codex reads now: the top-level `model` of config.toml, None for Codex's own default."""
     return top_value(config_text(), "model")
@@ -381,6 +423,12 @@ def planned_model(account: dict[str, Any], state: dict[str, Any], model: Any = K
     """The model Codex would read once *account* is put with *model*, nothing written."""
     before = state.get(BEFORE) if isinstance(state.get(BEFORE), dict) else {}
     return top_value(carried(config_text(), account, before, model)[0], "model")
+
+
+def _in_use(store: Store, state: dict[str, Any]) -> dict[str, Any] | None:
+    """The account Codex uses, as *state* has it."""
+    ident = store.group(state, state["active_group"]).get("active")
+    return next((account for account in store.accounts() if account["id"] == ident), None) if ident else None
 
 
 def put(store: Store, account: dict[str, Any], state: dict[str, Any] | None = None, *, model: Any = KEEP,
@@ -395,13 +443,28 @@ def put(store: Store, account: dict[str, Any], state: dict[str, Any] | None = No
     auth = auth_of(account)
     state = state if state is not None else store.state()
     before = state.get(BEFORE) if isinstance(state.get(BEFORE), dict) else {}
+    given = state.get(OWN_VALUES)
+    own: dict[str, Any] = given if isinstance(given, dict) else {}
+    if own:
+        # What the account in use carries is codex-switch's in config.toml, though it wrote none of it yet when its
+        # values were there already: the person's own a program gave for those keys go aside before anything moves.
+        text = config_text()
+        settled = {key: _own_or(own, key, top_value(text, key)) for key in config_of(_in_use(store, state) or {})
+                   if key in own and key not in before}
+        before = {**before, **settled}
     writes = (model is not KEEP and model is not OWN and model is not SAME) or efforts is not None
     old_text = new_text = config_text() if account.get("kind") == "gateway-key" or before or writes else None
     if account.get("kind") == "gateway-key" and account.get("provider"):
         new_text = with_provider_token(old_text, str(account["provider"]), str(auth.get("OPENAI_API_KEY") or ""))
     after = before
     if new_text is not None:
-        new_text, after = carried(new_text, account, before, model, efforts)
+        new_text, after = carried(new_text, account, before, model, efforts, own)
+    if own:
+        left = {key: value for key, value in own.items() if key not in before and key not in after}
+        if left:
+            state[OWN_VALUES] = left
+        else:
+            state.pop(OWN_VALUES, None)
     if any(key not in before for key in after):
         _remember(store, state, {**after, **before})
     blocked = {signal.SIGTERM, signal.SIGINT, signal.SIGHUP}

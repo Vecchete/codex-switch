@@ -37,7 +37,7 @@ METHODS = [
                  "advanced": True}]},
 ]
 CAPABILITIES = ["groups", "copies", "login", "add", "renew", "usage", "auto", "five-hour", "order", "rename",
-                "refresh", "set", "model-set", "owns-models", "auto-now", "dry-run"]
+                "refresh", "set", "model-set", "owns-models", "auto-now", "dry-run", "own-values"]
 #: The fields `set` changes, a gateway key's alone: its own model (default_model, which `add` calls model), its
 #: efforts, its catalog, and the models it serves.
 SET_FIELDS = ("default_model", "model", "model_reasoning_effort", "plan_mode_reasoning_effort", "model_catalog_json",
@@ -693,6 +693,35 @@ def set_fields(store: Store, wanted: str, fields: dict[str, str], *, dry_run: bo
     if own_model:
         return {"changed": True, "message": said or starts, "notes": notes}
     return {"changed": True, "message": f"{account['name']} is changed.", "notes": notes + ([said] if said else [])}
+
+
+def own_values(store: Store, fields: dict[str, str], *, dry_run: bool = False) -> dict[str, Any]:
+    """The person's own provider, model, efforts and catalog of Codex, as a program that wrote its own in config.toml
+    gives them: codex-switch keeps them aside in place of what it keeps there, or of what config.toml holds at its next
+    write of each, and puts them back when an account that carries none takes Codex's place. An empty value is none.
+    config.toml stays as it is."""
+    notes = live.sync(store)
+    if not fields:
+        raise Refused("usage", "Usage: codex-switch own --field K=V...")
+    unknown = [key for key in fields if key not in live.CARRIED]
+    if unknown:
+        raise Refused("invalid", f"own takes {', '.join(live.CARRIED)}, not {unknown[0]}.")
+    values: dict[str, str | None] = {}
+    for key, raw in fields.items():
+        value = raw.strip()
+        if not value:
+            values[key] = None
+        elif key in ("model", "model_provider") and not _MODEL.match(value):
+            raise Refused("invalid", f"{key} is one word of printable characters.")
+        elif key in models.EFFORTS and not _EFFORT.match(value):
+            raise Refused("invalid", f"{key} is one word, such as medium or high.")
+        elif key == "model_catalog_json" and not (os.path.isabs(value) and os.path.isfile(value)):
+            raise Refused("not-found", f"No model catalog at {value}: give the absolute path of a file.")
+        else:
+            values[key] = value
+    changed, held = live.give_own(store, values, dry_run=dry_run)
+    message = "codex-switch keeps these as your own." if changed else "codex-switch keeps these as your own already."
+    return {"changed": changed, "message": message, "own": held, "notes": notes}
 
 
 def delete(store: Store, wanted: str) -> dict[str, Any]:

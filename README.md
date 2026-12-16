@@ -123,6 +123,7 @@ ChatGPT may ask you to allow device code sign-in for Codex in its security setti
 | `add --method gateway-key --field base_url=URL [--field provider=ENTRY] [--field model=M]` | keep a gateway key, see [Gateway keys](#gateway-keys) |
 | `renew NAME` | give a key account its new key, from standard input |
 | `set NAME --field K=V...` | a gateway key's model: `default_model`, `models`, see [Gateway keys](#gateway-keys) |
+| `own --field K=V...` | your own `model_provider`, `model`, efforts and `model_catalog_json`, for a program that wrote its own in `config.toml` |
 | `rename NAME NEW`, `delete NAME` | rename, or forget an account here; nothing is revoked |
 | `order NAME...`, `order --by-kind` | the order rotation follows: yours, or sign-ins, gateway keys, then API keys |
 | `auto on\|off`, `auto 5-hour on\|off` | rotation, and whether the 5-hour limit counts for it |
@@ -275,8 +276,9 @@ call, 75 busy. `codex-switch protocol --json` says what it speaks. Sign-ins for 
 `--dry-run` on `use`, `auto on`, `order` and `set` says what the act would do, the Codex sessions that run included.
 The message of `use`, of `auto on` and `off` and of a key's new model is written for a program to show as it is: it
 names the model only when the act changes it, by the name its catalog gives it. A refusal's message names no
-command; a person at the terminal reads it with the command. [docs/protocol.md](docs/protocol.md) has the whole
-contract.
+command; a person at the terminal reads it with the command. A program that wrote its own model or provider in
+`config.toml` gives the person's own with `own` before its first `set`, so that a sign-in gets theirs back.
+[docs/protocol.md](docs/protocol.md) has the whole contract.
 
 ## Limitations
 

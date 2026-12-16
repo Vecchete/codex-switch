@@ -25,7 +25,7 @@ from . import files
 from .files import Refused
 
 #: Words a name cannot be, since `codex-switch NAME` switches.
-RESERVED = {"add", "auto", "delete", "group", "help", "import", "key", "list", "login", "order", "protocol",
+RESERVED = {"add", "auto", "delete", "group", "help", "import", "key", "list", "login", "order", "own", "protocol",
             "refresh", "rename", "renew", "set", "status", "use", "version", "watch"}
 _NAME = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._@+-]{0,62}$")
 KINDS = ("login", "gateway-key", "api-key")

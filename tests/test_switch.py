@@ -1075,6 +1075,100 @@ class Efforts(Rig):
         self.assertEqual(self.top(), {"model_reasoning_effort": "xhigh", "plan_mode_reasoning_effort": "high"})
 
 
+class OwnValues(Rig):
+    """`own` gives codex-switch the person's own values: they replace what it keeps aside, or it keeps them at its next
+    write instead of what config.toml holds then, so values another program wrote there never come back as theirs."""
+
+    PERSON = {"model": "gpt-6.1-terra", "model_reasoning_effort": "high"}
+    GIVEN = ("model=gpt-6.1-terra", "model_reasoning_effort=high", "plan_mode_reasoning_effort=", "model_provider=",
+             "model_catalog_json=")
+
+    def setUp(self):
+        super().setUp()
+        self.config = self.codex_home / "config.toml"
+        self.catalog = self.base / "catalog.json"
+        self.catalog.write_text(json.dumps({"models": [{"slug": SOL, "display_name": "GPT-6.2 Sol"},
+                                                       {"slug": TERRA, "display_name": "GPT-6.1 Terra"}]}))
+        self.write_top(self.PERSON)
+        self.set_live(chatgpt("ana@example.com"))
+        self.call("list")
+        for which in ("1", "2"):
+            self.vendor.budgets[team(which)] = {"spend": 1.0, "max_budget": 50}
+            self.call("add", "--method", "gateway-key", "--name", f"team{which}", "--group", "proxy",
+                      "--field", f"base_url={self.vendor.url}/v1", "--field", "provider=llm", stdin=team(which) + "\n")
+        self.call("group", "use", "proxy")
+        self.call("use", "team2")
+        # Another program's values over the person's, as a program that ran Codex on the proxy wrote them.
+        self.write_top({"model_provider": "llm", "model": SOL, "model_reasoning_effort": "medium",
+                        "plan_mode_reasoning_effort": "medium", "model_catalog_json": str(self.catalog)})
+        self.vendor.budgets[team("1")] = {"spend": 60.0, "max_budget": 50}
+        self.call("list", "--refresh", env=self.later(70))
+
+    def write_top(self, top: dict[str, str]) -> None:
+        self.config.write_text("".join(f'{key} = "{value}"\n' for key, value in top.items()) + "\n"
+                               + MODEL_SETS_CONFIG.format(self.vendor.url))
+
+    def top(self) -> dict[str, str]:
+        return dict(re.findall(r'^(\w+) = "([^"]*)"$', self.config.read_text().split("\n[", 1)[0], re.M))
+
+    def own(self, *given: str, status: int = 0) -> dict:
+        return self.call("own", *[word for field in given for word in ("--field", field)], status=status)
+
+    def hand_over(self, model: str) -> None:
+        """The program's sets of its keys, the list's first one first, then the key in use."""
+        for name in ("team1", "team2"):
+            self.call("set", name, "--field", f"default_model={model}", "--field", "model_reasoning_effort=medium",
+                      "--field", "plan_mode_reasoning_effort=medium", "--field", f"model_catalog_json={self.catalog}",
+                      "--field", f"models={json.dumps([SOL, TERRA])}")
+
+    def test_values_given_before_any_write_come_back_on_a_sign_in(self):
+        answer = self.own(*self.GIVEN)
+        self.assertTrue(answer["changed"], answer)
+        self.assertEqual(answer["own"], {"model_provider": None, "model": "gpt-6.1-terra",
+                                         "model_reasoning_effort": "high", "plan_mode_reasoning_effort": None,
+                                         "model_catalog_json": None})
+        self.assertFalse(self.own(*self.GIVEN)["changed"], "the same values again change nothing")
+        self.assertEqual(self.top()["model"], SOL, "own writes nothing in config.toml")
+        self.call("auto", "on")
+        self.hand_over(TERRA)
+        self.assertEqual(self.top()["model_provider"], "llm")
+        self.call("use", "ana")
+        self.assertEqual(self.top(), self.PERSON)
+        self.assertNotIn("own_values", json.loads((self.store / "state.json").read_text()),
+                         "nothing given is left once it is kept aside")
+
+    def test_values_given_after_a_write_replace_what_is_kept_aside(self):
+        self.call("auto", "on")
+        self.call("set", "team1", "--field", f"default_model={TERRA}")
+        self.assertTrue(self.own(*self.GIVEN)["changed"])
+        self.hand_over(TERRA)
+        self.call("use", "ana")
+        self.assertEqual(self.top(), self.PERSON)
+
+    def test_a_pick_made_since_wins(self):
+        self.own(*self.GIVEN)
+        top = self.top()
+        top["model"] = "gpt-6-luna"
+        self.write_top(top)
+        self.call("auto", "on")
+        self.hand_over(TERRA)
+        self.call("use", "ana")
+        self.assertEqual(self.top(), {"model": "gpt-6-luna", "model_reasoning_effort": "high"},
+                         "the model the person picked after the values were given, the rest as given")
+
+    def test_a_dry_run_keeps_nothing(self):
+        answer = self.call("own", "--field", "model=gpt-6.1-terra", "--dry-run")
+        self.assertTrue(answer["changed"])
+        self.assertTrue(self.own("model=gpt-6.1-terra")["changed"], "the dry run kept nothing")
+
+    def test_other_keys_and_bad_values_are_refused(self):
+        self.assertEqual(self.own("models=[]", status=1)["error"]["code"], "invalid")
+        self.assertEqual(self.own("model_reasoning_effort=very high", status=1)["error"]["code"], "invalid")
+        self.assertEqual(self.own("model_catalog_json=relative.json", status=1)["error"]["code"], "not-found")
+        self.assertEqual(self.call("own", status=2)["error"]["code"], "usage")
+        self.assertIn("own-values", self.call("protocol")["capabilities"])
+
+
 class Words(Rig):
     """The sentences a program shows a person as they are: the answer's message after use, auto on and off, and set
     of a key's model, and a refusal's. A model goes by the name its catalog gives it, and only when the act changes

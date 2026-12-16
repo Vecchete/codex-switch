@@ -31,6 +31,8 @@ Commands:
   renew NAME                      Give a key account its new key (standard input)
   set NAME --field K=V...         A gateway key's model fields: default_model, models
                                   (a JSON array), the efforts, model_catalog_json
+  own --field K=V...              Your own model_provider, model, efforts and
+                                  model_catalog_json, for a program that wrote its own
   delete NAME                     Forget an account here; nothing is revoked
   rename NAME NEW                 Rename an account
   order [--group G] [NAME...]     The order rotation follows
@@ -60,9 +62,9 @@ _OPTIONS = {"--group": True, "--method": True, "--name": True, "--field": True, 
             "--all-groups": False, "--refresh": False, "--switch": False, "--by-kind": False, "--json": False,
             "--groups": False, "--dry-run": False, "--now": False}
 _VERBS = {"list", "use", "login", "add", "renew", "delete", "rename", "order", "auto", "group", "refresh", "watch",
-          "protocol", "help", "version", "names", "set"}
+          "protocol", "help", "version", "names", "set", "own"}
 #: The commands --dry-run answers, and --now.
-_DRY = {"use", "auto", "order", "set"}
+_DRY = {"use", "auto", "order", "set", "own"}
 
 
 class Usage(Exception):
@@ -158,7 +160,7 @@ def run(words: list[str], options: dict[str, Any], as_json: bool) -> dict[str, A
     group = options.get("--group")
     dry = bool(options.get("--dry-run"))
     if dry and verb not in _DRY:
-        raise Usage("--dry-run goes with use, auto on, order or set.")
+        raise Usage("--dry-run goes with use, auto on, order, set or own.")
     if options.get("--now") and verb != "auto":
         raise Usage("--now goes with auto on.")
     if verb == "protocol":
@@ -177,6 +179,11 @@ def run(words: list[str], options: dict[str, Any], as_json: bool) -> dict[str, A
             raise Usage("Usage: codex-switch set NAME --field K=V...")
         fields = _fields(options["--field"])
         return _locked(lambda store: ops.set_fields(store, rest[0], fields, dry_run=dry))
+    if verb == "own":
+        if rest or not options["--field"]:
+            raise Usage("Usage: codex-switch own --field K=V...")
+        given = _fields(options["--field"])
+        return _locked(lambda store: ops.own_values(store, given, dry_run=dry))
     if verb == "add":
         method = options.get("--method")
         if not method or rest:

@@ -66,6 +66,7 @@ of this family, each for its own AI tool, so a program can show and switch the a
 | `order [--group G] [ID...] [--dry-run] --json`, `order --by-kind [KIND...] --json` | no | the group's order |
 | `auto [on \| off] [--group G] [--now] [--dry-run] --json`, `auto 5-hour [on \| off] [--group G] --json` | no | rotation, the 5-hour limit |
 | `set ID --field K=V... [--dry-run] --json` | no | a gateway key's model fields |
+| `own --field K=V... [--dry-run] --json` | no | the person's own values, see [The person's own values](#the-persons-own-values-own) |
 | `group --json`, `group use G --json`, `group move ID G --json` | no | the groups |
 | `refresh --json` | no | renews the sign-ins that need it |
 
@@ -227,6 +228,26 @@ they would give:
 A model or an effort picked while such a key is in use, as Codex's `/model` writes them, stays with the key. The
 switch says it owns `model` per key with the capability `owns-models`, and the rest of this part with `set`,
 `model-set`, `auto-now` and `dry-run`.
+
+### The person's own values, `own`
+
+A program that wrote its own `model_provider`, `model`, efforts or `model_catalog_json` in `config.toml` gives the
+person's own with `own --field K=V...` before its first `set`: otherwise codex-switch keeps the program's values aside
+as the person's at its next write, and puts them back on a sign-in. A value given replaces the one kept aside for its
+key. Where none is kept yet, codex-switch keeps the value given in place of what `config.toml` holds at its next write
+of the key, or when Codex leaves an account that carries the key, unless `config.toml` holds another one by then than
+at `own`: a pick of the person's. An empty value means the person had none, and the key goes when an account that
+carries none takes Codex's place. `own` writes nothing in `config.toml`, refuses another key `invalid`, and keeps
+nothing with `--dry-run`. Its answer:
+
+```json
+{"protocol": 1, "ok": true, "changed": true, "message": "codex-switch keeps these as your own.", "notes": [],
+ "own": {"model_provider": null, "model": "gpt-6.1-terra", "model_reasoning_effort": "high",
+         "plan_mode_reasoning_effort": null, "model_catalog_json": null}}
+```
+
+`changed` is false when codex-switch kept these already. `own` gives each key's value as the person's own then: the
+one kept aside or given, else the one `config.toml` holds. The capability `own-values` says `own` is taken.
 
 ## Versioning
 
