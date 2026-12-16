@@ -18,18 +18,25 @@ own name without a route, and Codex's own default is not known: a list led by a 
 person's then has no model, and rotation moves by room alone, as before model sets. A gateway key serves the models
 `set` gave it (`models`); without them the model it carries, its own; and a key that names no model at all serves
 any model under the list's own name.
+
+The efforts belong to the list's model too: a move of rotation writes those of the list's first account, a key's
+own, or the person's own when it is a sign-in or an API key, less a level the catalog of the account it moves to does
+not list for that model. With none left it writes none, and Codex runs its own effort for that model. A catalog that
+does not know the model, or gives it no list of levels, drops nothing.
 """
 
 from __future__ import annotations
 
-import json
 import re
 from dataclasses import dataclass, field
+from pathlib import Path
 from typing import Any
 
 from . import files
 
 GATEWAY = "gateway-key"
+#: Codex's efforts, which go with the model they were chosen for.
+EFFORTS = ("model_reasoning_effort", "plan_mode_reasoning_effort")
 #: The vendor a sign-in and an OpenAI API key serve, as `list --json` gives it in accounts[].models.
 VENDOR = "openai"
 CATALOG = "models_cache.json"
@@ -104,6 +111,24 @@ def catalog() -> list[str] | None:
               if isinstance(model, dict) and isinstance(model.get("slug"), str) and model["slug"].strip()
               and model.get("visibility", "list") == "list"]
     return [slug for _priority, _index, slug in sorted(listed)] or None
+
+
+def levels(path: Any, model: str | None) -> set[str] | None:
+    """The reasoning levels the catalog at *path* lists for *model*, in Codex's form of a catalog (models[], each
+    with its slug and its supported_reasoning_levels): an empty set for a model it gives none, None when it can't be
+    read, does not know the model, or gives it no list."""
+    found = files.read_json(Path(path)) if isinstance(path, (str, Path)) and str(path) and model else None
+    entries = found.get("models") if isinstance(found, dict) else None
+    if not isinstance(entries, list):
+        return None
+    entries = [entry for entry in entries if isinstance(entry, dict) and isinstance(entry.get("slug"), str)]
+    entry = next((entry for entry in entries if entry["slug"] == model), None) \
+        or next((entry for entry in entries if same_model(entry["slug"], model)), None)
+    listed = entry.get("supported_reasoning_levels") if entry else None
+    if not isinstance(listed, list):
+        return None
+    return {str(level.get("effort") if isinstance(level, dict) else level) for level in listed
+            if (level.get("effort") if isinstance(level, dict) else level)}
 
 
 def codex_default(names: list[str] | None) -> str | None:

@@ -37,8 +37,12 @@ CARRIED = ("model_provider", "model", "model_reasoning_effort", "plan_mode_reaso
 CHOSEN = ("model", "model_reasoning_effort", "plan_mode_reasoning_effort")
 #: What state.json remembers of config.toml while a key that carries a model is in use.
 BEFORE = "config_before"
+#: Codex's efforts, which a move of rotation writes with the list's model.
+EFFORTS = ("model_reasoning_effort", "plan_mode_reasoning_effort")
 #: The top-level `model` codex-switch left in config.toml at its last switch, while it keeps values aside.
 WRITTEN = "model_written"
+#: The efforts it left there then: those rotation lends a key are no pick of the person's.
+EFFORTS_WRITTEN = "efforts_written"
 
 
 class _Choice:
@@ -274,6 +278,7 @@ def _keep_choices(account: dict[str, Any], state: dict[str, Any]) -> tuple[bool,
             before["model"] = state[WRITTEN] = top_value(text, "model")
             return False, True
         return False, False
+    lent = state.get(EFFORTS_WRITTEN)
     changed = aside = False
     for key in CHOSEN:
         value = top_value(text, key)
@@ -283,23 +288,27 @@ def _keep_choices(account: dict[str, Any], state: dict[str, Any]) -> tuple[bool,
             if "model" not in before:
                 before["model"] = written
                 aside = True
-        elif key not in config or key not in before or not value or value == config[key]:
+        elif key not in config or key not in before or not value or value == config[key] \
+                or (isinstance(lent, dict) and value == lent.get(key)):
             continue
         config[key] = value
         changed = True
     return changed, aside
 
 
-def carried(text: str, account: dict[str, Any], before: dict[str, Any],
-            model: Any = KEEP) -> tuple[str, dict[str, Any]]:
+def carried(text: str, account: dict[str, Any], before: dict[str, Any], model: Any = KEEP,
+            efforts: dict[str, str | None] | None = None) -> tuple[str, dict[str, Any]]:
     """*text* with the values *account* carries, and the keys an earlier account carried back to what they held
     before. *model* is KEEP for the model *account* carries, OWN for the person's own, SAME for the one Codex reads
-    now, or the model to write. Returns it, and what to remember of the values before while *account* is in use."""
-    wanted = config_of(account)
+    now, or the model to write. *efforts*, when given, are written in place of the account's own, None for none.
+    Returns it, and what to remember of the values before while *account* is in use."""
+    wanted: dict[str, Any] = dict(config_of(account))
     if model is not KEEP:
         wanted = {key: value for key, value in wanted.items() if key != "model"}
         if model is not OWN and model is not SAME:
             wanted["model"] = model
+    if efforts is not None:
+        wanted.update(efforts)
     after: dict[str, Any] = {}
     for key in CARRIED:
         if key == "model" and model is SAME:
@@ -333,6 +342,27 @@ def auth_of(account: dict[str, Any]) -> dict[str, Any]:
     raise Refused("internal", f"The account {account.get('name')} keeps no login.")
 
 
+def own_efforts(state: dict[str, Any]) -> dict[str, str | None]:
+    """The efforts the person set Codex on: those kept aside while codex-switch wrote others, else config.toml's."""
+    before = state.get(BEFORE) if isinstance(state.get(BEFORE), dict) else {}
+    text = config_text()
+    return {key: (before[key] or None) if key in before else top_value(text, key) for key in EFFORTS}
+
+
+def tops() -> dict[str, str | None]:
+    """What config.toml's top-level keys of CARRIED hold now."""
+    text = config_text()
+    return {key: top_value(text, key) for key in CARRIED}
+
+
+def planned_tops(account: dict[str, Any], state: dict[str, Any], model: Any = KEEP,
+                 efforts: dict[str, str | None] | None = None) -> dict[str, str | None]:
+    """What they would hold once *account* is put with *model* and *efforts*, nothing written."""
+    before = state.get(BEFORE) if isinstance(state.get(BEFORE), dict) else {}
+    text = carried(config_text(), account, before, model, efforts)[0]
+    return {key: top_value(text, key) for key in CARRIED}
+
+
 def own_model(state: dict[str, Any]) -> str | None:
     """The model the person set Codex on: the one kept aside while codex-switch wrote another, else Codex's `model`
     in config.toml now."""
@@ -353,23 +383,25 @@ def planned_model(account: dict[str, Any], state: dict[str, Any], model: Any = K
     return top_value(carried(config_text(), account, before, model)[0], "model")
 
 
-def put(store: Store, account: dict[str, Any], state: dict[str, Any] | None = None, *, model: Any = KEEP) -> None:
+def put(store: Store, account: dict[str, Any], state: dict[str, Any] | None = None, *, model: Any = KEEP,
+        efforts: dict[str, str | None] | None = None) -> None:
     """Make Codex use *account*: auth.json, the token of its gateway's provider entry, and the provider and model it
-    carries, or with *model* the model rotation keeps (OWN: the person's own). Both files or neither: a stop in
-    between waits until both are written, and a failed second write puts the first back. *state* is the caller's
-    copy of the store's state, which it saves after: it learns there what config.toml held before, which is saved
-    before the keys change and forgotten once they hold it again, and the model codex-switch left there."""
+    carries, or with *model* the model rotation keeps (OWN: the person's own) and with *efforts* its efforts. Both
+    files or neither: a stop in between waits until both are written, and a failed second write puts the first back.
+    *state* is the caller's copy of the store's state, which it saves after: it learns there what config.toml held
+    before, which is saved before the keys change and forgotten once they hold it again, and the model codex-switch
+    left there."""
     check_storage()
     auth = auth_of(account)
     state = state if state is not None else store.state()
     before = state.get(BEFORE) if isinstance(state.get(BEFORE), dict) else {}
-    writes = model is not KEEP and model is not OWN and model is not SAME
+    writes = (model is not KEEP and model is not OWN and model is not SAME) or efforts is not None
     old_text = new_text = config_text() if account.get("kind") == "gateway-key" or before or writes else None
     if account.get("kind") == "gateway-key" and account.get("provider"):
         new_text = with_provider_token(old_text, str(account["provider"]), str(auth.get("OPENAI_API_KEY") or ""))
     after = before
     if new_text is not None:
-        new_text, after = carried(new_text, account, before, model)
+        new_text, after = carried(new_text, account, before, model, efforts)
     if any(key not in before for key in after):
         _remember(store, state, {**after, **before})
     blocked = {signal.SIGTERM, signal.SIGINT, signal.SIGHUP}
@@ -387,9 +419,12 @@ def put(store: Store, account: dict[str, Any], state: dict[str, Any] | None = No
     finally:
         signal.pthread_sigmask(signal.SIG_SETMASK, previous)
     if after:
-        state[WRITTEN] = top_value(new_text if new_text is not None else config_text(), "model")
+        left = new_text if new_text is not None else config_text()
+        state[WRITTEN] = top_value(left, "model")
+        state[EFFORTS_WRITTEN] = {key: top_value(left, key) for key in EFFORTS}
     else:
         state.pop(WRITTEN, None)
+        state.pop(EFFORTS_WRITTEN, None)
     _remember(store, state, after)
 
 

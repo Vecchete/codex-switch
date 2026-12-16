@@ -147,6 +147,28 @@ def setting(reading: models.Reading, ident: str) -> Any:
     return live.OWN if name == "" else name
 
 
+def rotation_write(reading: models.Reading, accounts: list[dict[str, Any]], state: dict[str, Any],
+                   ident: str) -> tuple[Any, dict[str, str | None] | None]:
+    """What a move of rotation writes on the account *ident* of the list *accounts*: the list's model in its name,
+    and the efforts that go with that model, the list's first account's (a key's own, else the person's), less a
+    level the catalog of *ident* does not list for that model; None for none left. The efforts are None alone when
+    they are the person's own on a sign-in or an API key, which come back as they were."""
+    model = setting(reading, ident)
+    target = next(account for account in accounts if account["id"] == ident)
+    own = live.own_efforts(state)
+    first = accounts[0]
+    lent = {key: live.config_of(first).get(key) for key in models.EFFORTS} if first.get("kind") == "gateway-key" \
+        else own
+    name = model if isinstance(model, str) else (live.own_model(state) or reading.model)
+    catalog = live.config_of(target).get("model_catalog_json") if target.get("kind") == "gateway-key" \
+        else files.codex_home() / models.CATALOG
+    allowed = models.levels(catalog, name)
+    efforts = {key: value if value and (allowed is None or value in allowed) else None for key, value in lent.items()}
+    if target.get("kind") != "gateway-key" and efforts == own:
+        return model, None
+    return model, efforts
+
+
 def waiting(reading: models.Reading, usable: dict[str, bool], auto: bool) -> str | None:
     """With rotation on and no account that serves the list's model with room: that model, "" for a list without one.
     None otherwise."""
@@ -229,17 +251,17 @@ def _in_use(state: dict[str, Any], account: dict[str, Any]) -> bool:
 
 
 def _apply(store: Store, account: dict[str, Any], model: Any, notes: list[str], *, wait: bool = False,
-           say_group: bool = True) -> bool:
-    """Codex on *account* of its group, its group active, with *model* (live.put's). Returns whether anything
-    changed: nothing does when Codex already uses it with that model."""
+           say_group: bool = True, efforts: dict[str, str | None] | None = None) -> bool:
+    """Codex on *account* of its group, its group active, with *model* and *efforts* (live.put's). Returns whether
+    anything changed: nothing does when Codex already uses it with those."""
     state = store.state()
     same = _in_use(state, account)
-    if same and live.planned_model(account, state, model) == live.model_now():
+    if same and live.planned_tops(account, state, model, efforts) == live.tops():
         return False
     if account.get("signed_out"):
         raise Refused("signed-out", f"{account['name']}'s sign-in ended: sign in again with "
                                     f"`codex-switch login start --renew {account['id']}`.")
-    live.put(store, account, state, model=model)
+    live.put(store, account, state, model=model, efforts=efforts)
     if state["active_group"] != account["group"] and say_group:
         notes.append(f"Group {account['group']} is the active group now.")
     state["active_group"] = account["group"]
@@ -256,12 +278,14 @@ def route(store: Store, name: str, notes: list[str], *, wait: bool = False) -> d
     """Codex at once on the first account of group *name* that serves its list's model and has room, on that model
     in its name, also where it stays: rotation turned on, a new first account, a new model of the first one. Nothing
     moves when none has room, and the answer says which model nothing serves."""
-    reading, usable = list_reading(store, name)
+    accounts = store.accounts(name)
+    reading, usable = list_reading(store, name, accounts)
     ident = models.target(reading, usable)
     if ident is None:
         return {"changed": False, "message": nothing_serves(name, reading), "notes": notes}
     account = store.get(ident)
-    if not _apply(store, account, setting(reading, ident), notes, wait=wait):
+    model, efforts = rotation_write(reading, accounts, store.state(), ident)
+    if not _apply(store, account, model, notes, wait=wait, efforts=efforts):
         return {"changed": False, "message": f"Codex uses {account['name']} already.", "notes": notes}
     model = live.model_now()
     return {"changed": True, "notes": notes, "message": f"Codex uses {account['name']} from its next session, on "
@@ -269,14 +293,15 @@ def route(store: Store, name: str, notes: list[str], *, wait: bool = False) -> d
 
 
 def _planned_route(store: Store, name: str, accounts: list[dict[str, Any]], state: dict[str, Any]) \
-        -> tuple[dict[str, Any] | None, Any, list[str]]:
+        -> tuple[dict[str, Any] | None, Any, dict[str, str | None] | None, list[str]]:
     """What route() would do on group *name* were its accounts *accounts* and its state *state*: the account, the
-    model, and what it would say."""
+    model, the efforts, and what it would say."""
     reading, usable = list_reading(store, name, accounts, state=state)
     ident = models.target(reading, usable)
     if ident is None:
-        return None, live.KEEP, [nothing_serves(name, reading)]
-    return next(account for account in accounts if account["id"] == ident), setting(reading, ident), []
+        return None, live.KEEP, None, [nothing_serves(name, reading)]
+    model, efforts = rotation_write(reading, accounts, state, ident)
+    return next(account for account in accounts if account["id"] == ident), model, efforts, []
 
 
 def would(store: Store, account: dict[str, Any] | None, model: Any, notes: list[str], *, group: str,
@@ -355,13 +380,13 @@ def group_use(store: Store, name: str) -> dict[str, Any]:
         raise Refused("empty", f"Group {name} has no account: add one to it first.")
     state = store.state()
     group = store.group(state, name)
-    chosen, model = None, live.KEEP
+    chosen, model, efforts = None, live.KEEP, None
     if group.get("auto"):
-        chosen, model, _said = _planned_route(store, name, accounts, state)
+        chosen, model, efforts, _said = _planned_route(store, name, accounts, state)
     if chosen is None:
-        chosen, model = next((account for account in accounts if account["id"] == group.get("active")), None) \
-            or accounts[0], live.KEEP
-    if not _apply(store, chosen, model, notes, say_group=False):
+        chosen, model, efforts = next((account for account in accounts if account["id"] == group.get("active")),
+                                      None) or accounts[0], live.KEEP, None
+    if not _apply(store, chosen, model, notes, say_group=False, efforts=efforts):
         return {"changed": False, "message": f"Group {name} is active already, on {chosen['name']}.", "notes": notes}
     return {"changed": True, "message": f"Group {name} is active, on {chosen['name']}.", "notes": notes}
 
@@ -622,7 +647,7 @@ def set_fields(store: Store, wanted: str, fields: dict[str, str], *, dry_run: bo
         accounts = [changed if each["id"] == account["id"] else each for each in store.accounts(account["group"])]
         target, model, said = (None, live.KEEP, [])
         if active and group.get("auto"):
-            target, model, said = _planned_route(store, account["group"], accounts, state)
+            target, model, _efforts, said = _planned_route(store, account["group"], accounts, state)
         elif active and group.get("active") == account["id"]:
             target = changed
         return would(store, target, model, notes + said, group=account["group"], auto=bool(group.get("auto")))
@@ -689,8 +714,8 @@ def order(store: Store, *, group: str | None, ids: list[str], by_kind: list[str]
         changed = False
     if dry_run:
         ordered = sorted(accounts, key=lambda account: store.position(state, account))
-        account, model, said = _planned_route(store, name, ordered, state) \
-            if settings.get("auto") and name == state["active_group"] else (None, live.KEEP, [])
+        account, model, _efforts, said = _planned_route(store, name, ordered, state) \
+            if settings.get("auto") and name == state["active_group"] else (None, live.KEEP, None, [])
         answer = would(store, account, model, notes + said, group=name, auto=bool(settings.get("auto")))
         answer["order"] = [found["id"] for found in ordered]
         return answer
@@ -723,7 +748,7 @@ def auto(store: Store, *, group: str | None, setting: str, value: bool | None,
         if setting != "auto" or not value or name != state["active_group"]:
             return would(store, None, live.KEEP, [], group=name,
                          auto=value if setting == "auto" else bool(settings.get("auto")))
-        account, model, said = _planned_route(store, name, store.accounts(name), state)
+        account, model, _efforts, said = _planned_route(store, name, store.accounts(name), state)
         return would(store, account, model, said, group=name, auto=True)
     changed = bool(settings.get(setting)) != value
     settings[setting] = value
@@ -798,7 +823,8 @@ def _rotate(store: Store, notes: list[str]) -> dict[str, Any]:
         chosen = current
     if current is not None and chosen["id"] == current["id"]:
         return {"changed": False, "message": f"{current['name']} has room.", "notes": notes}
-    _apply(store, chosen, setting(reading, chosen["id"]), notes, wait=True)
+    model, efforts = rotation_write(reading, accounts, state, chosen["id"])
+    _apply(store, chosen, model, notes, wait=True, efforts=efforts)
     left = f"{current['name']} has no room left: " if current is not None and not usable.get(current["id"]) else ""
     return {"changed": True, "message": f"{left}Codex uses {chosen['name']} from its next session.",
             "notes": notes}

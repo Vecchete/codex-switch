@@ -470,8 +470,9 @@ class Carried(Rig):
         self.call("auto", "on")
         self.vendor.windows("access-ana-1", 100, 40)
         self.assertTrue(self.call("watch", env=self.later())["changed"])
-        self.assertEqual(self.top(), {**self.carried(), "model": "gpt-5.5"},
-                         "its provider and efforts, the list's model")
+        self.assertEqual(self.top(), {"model_provider": "llm", "model": "gpt-5.5", "model_reasoning_effort": "high",
+                                      "model_catalog_json": str(self.catalog)},
+                         "its provider and catalog, the list's model and the efforts the person set it on")
         self.call("use", "ana")
         self.assertEqual(self.config.read_text(), self.original)
 
@@ -971,6 +972,90 @@ class CodexCatalog(Rig):
                          "without Codex's catalog a sign-in serves OpenAI's models in their own names")
         self.call("set", "team1", "--field", f"default_model={HYDROGEN}")
         self.assertEqual(self.call("group")["groups"][0]["serving"], [ids["team1"]], "and no other vendor's")
+
+
+class Efforts(Rig):
+    """A move of rotation writes, with the list's model, the efforts of the list's first account, less a level the
+    catalog of the account it moves to does not list for that model; that account's provider and catalog stay."""
+
+    def setUp(self):
+        super().setUp()
+        self.config = self.codex_home / "config.toml"
+        self.config.write_text(MODEL_SETS_CONFIG.format(self.vendor.url))
+        every = ["minimal", "low", "medium", "high", "xhigh"]
+        self.catalogs = {}
+        for name, levels in (("wide", {TERRA: every, SOL: every}),
+                             ("narrow", {TERRA: ["low", "medium", "high"], SOL: ["low", "medium", "high"],
+                                         HYDROGEN: ["low", "medium", "high"]}),
+                             ("bare", {TERRA: []})):
+            path = self.base / f"{name}.json"
+            path.write_text(json.dumps({"models": [{"slug": slug, "supported_reasoning_levels": [
+                {"effort": level} for level in found]} for slug, found in levels.items()]}))
+            self.catalogs[name] = str(path)
+
+    def add_key(self, which: str, model: str, efforts: tuple[str, str], catalog: str | None = None,
+                group: str = "proxy", served: list[str] | None = None) -> None:
+        self.vendor.budgets[team(which)] = {"spend": 1.0, "max_budget": 50}
+        fields = ["--field", f"base_url={self.vendor.url}/v1", "--field", "provider=llm", "--field", f"model={model}",
+                  "--field", f"model_reasoning_effort={efforts[0]}",
+                  "--field", f"plan_mode_reasoning_effort={efforts[1]}"]
+        if catalog:
+            fields += ["--field", f"model_catalog_json={self.catalogs[catalog]}"]
+        self.call("add", "--method", "gateway-key", "--name", f"team{which}", "--group", group, *fields,
+                  stdin=team(which) + "\n")
+        self.call("set", f"team{which}", "--field", f"models={json.dumps(served or EVERY)}")
+
+    def top(self) -> dict[str, str]:
+        return dict(re.findall(r'^(\w+) = "([^"]*)"$', self.config.read_text().split("\n[", 1)[0], re.M))
+
+    def spend(self, which: str) -> None:
+        self.vendor.budgets[team(which)] = {"spend": 60.0, "max_budget": 50}
+
+    def test_a_move_takes_the_first_key_efforts_less_the_levels_its_target_lists_not(self):
+        self.add_key("1", TERRA, ("xhigh", "high"), "wide")
+        self.add_key("2", HYDROGEN, ("low", "low"), "narrow")
+        self.add_key("3", SOL, ("medium", "minimal"))
+        self.call("group", "use", "proxy")
+        self.call("auto", "on", "--now")
+        self.assertEqual(self.top(), {"model": TERRA, "model_provider": "llm", "model_reasoning_effort": "xhigh",
+                                      "plan_mode_reasoning_effort": "high",
+                                      "model_catalog_json": self.catalogs["wide"]})
+        self.spend("1")
+        self.assertTrue(self.call("watch", env=self.later(70))["changed"])
+        self.assertEqual(self.top(), {"model": TERRA, "model_provider": "llm", "plan_mode_reasoning_effort": "high",
+                                      "model_catalog_json": self.catalogs["narrow"]},
+                         "team2's catalog lists no xhigh for Terra: Codex's own effort for it")
+        self.spend("2")
+        self.assertTrue(self.call("watch", env=self.later(140))["changed"])
+        self.assertEqual(self.top(), {"model": TERRA, "model_provider": "llm", "model_reasoning_effort": "xhigh",
+                                      "plan_mode_reasoning_effort": "high"}, "without a catalog nothing is dropped")
+        self.call("set", "team3", "--field", f"model_catalog_json={self.catalogs['bare']}")
+        self.assertEqual(self.top(), {"model": TERRA, "model_provider": "llm",
+                                      "model_catalog_json": self.catalogs["bare"]}, "a model without any level")
+        self.call("use", "team2")
+        self.assertEqual(self.top(), {"model": HYDROGEN, "model_provider": "llm", "model_reasoning_effort": "low",
+                                      "plan_mode_reasoning_effort": "low",
+                                      "model_catalog_json": self.catalogs["narrow"]},
+                         "by hand, the key's own model and efforts")
+
+    def test_a_sign_in_first_lends_the_persons_own_efforts(self):
+        self.config.write_text('model_reasoning_effort = "xhigh"\nplan_mode_reasoning_effort = "high"\n\n'
+                               + MODEL_SETS_CONFIG.format(self.vendor.url))
+        (self.codex_home / "models_cache.json").write_text(json.dumps({"models": [
+            {"slug": "gpt-6.2-sol", "priority": 1, "visibility": "list"}]}))
+        self.set_live(chatgpt("ana@example.com"))
+        self.call("list")
+        self.add_key("1", TERRA, ("low", "low"), "narrow", group="own", served=[SOL, TERRA])
+        self.vendor.windows("access-ana-1", 10, 20)
+        self.call("auto", "on", "--now")
+        self.vendor.windows("access-ana-1", 100, 40)
+        self.assertTrue(self.call("watch", env=self.later())["changed"])
+        self.assertEqual(self.top(), {"model": SOL, "model_provider": "llm", "plan_mode_reasoning_effort": "high",
+                                      "model_catalog_json": self.catalogs["narrow"]},
+                         "the person's efforts, less the xhigh team1's catalog lists not for Sol")
+        self.vendor.windows("access-ana-1", 10, 40)
+        self.assertTrue(self.call("watch", env=self.later(80))["changed"])
+        self.assertEqual(self.top(), {"model_reasoning_effort": "xhigh", "plan_mode_reasoning_effort": "high"})
 
 
 class NameRule(unittest.TestCase):

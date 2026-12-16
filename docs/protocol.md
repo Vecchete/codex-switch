@@ -158,7 +158,7 @@ catalog, `$CODEX_HOME/models_cache.json`, whose first in priority is Codex's own
 
 | Act | Codex runs |
 |---|---|
-| rotation's watch | the first account in order that serves the list's model and has room, when it is another one than the account in use, on that model in its own name: `gpt-6.2-sol` on a sign-in, `openai/gpt-6.2-sol` behind a gateway. Nothing is written where it stays. None with room: it stays, and says `No account of group G that serves M has room now.` |
+| rotation's watch | the first account in order that serves the list's model and has room, when it is another one than the account in use, on that model in its own name: `gpt-6.2-sol` on a sign-in, `openai/gpt-6.2-sol` behind a gateway, with the efforts of the list's first account (a key's own, else the person's) less a level the catalog of the account it moves to does not list for that model (none left: none, Codex's own effort). Nothing is written where it stays. None with room: it stays, and says `No account of group G that serves M has room now.` |
 | `use ID` | the account, on its own model: a gateway key's, else the person's own. Rotation turns off in its group, and a note says `Rotation is off now in group G, since you chose NAME yourself.` |
 | `auto on` (`--now` is accepted and changes nothing: it always moves at once) | the first account that serves the list's model and has room, on that model, also where Codex stays |
 | `order` with rotation on | the same, for the list's new first account |
@@ -171,8 +171,10 @@ in `add`), `models` (a JSON array of names), `model_reasoning_effort`, `plan_mod
 `invalid`; a model for a key without a provider entry too.
 
 A model the person picks while a key is in use, as Codex's `/model` writes it, becomes the key's own model; one the
-switch wrote itself never does. On a sign-in the pick becomes the person's own model, which a `use` of an account
-without a model of its own puts back.
+switch wrote itself never does, and neither do the efforts a move of rotation wrote. On a sign-in the pick becomes
+the person's own model, which a `use` of an account without a model of its own puts back. A catalog that does not
+know the model, or gives it no `supported_reasoning_levels`, drops no effort; one that gives it an empty list drops
+them all.
 
 ## Dry runs
 
@@ -203,7 +205,7 @@ they would give:
 | any | `auth.json` | everything else |
 | a gateway key with a provider entry | that entry's `experimental_bearer_token` line | the entry's other lines, `model_provider`, the model names |
 | a gateway key added with `model` (and `provider`) | also the top-level `model_provider`, `model`, `model_reasoning_effort`, `plan_mode_reasoning_effort` and `model_catalog_json` it was given, while it is in use | their values before, which come back when an account that carries none takes its place |
-| any, at a move of rotation | the top-level `model`: the list's model in the account's own name | the person's own, which comes back with a `use` of an account without a model of its own |
+| any, at a move of rotation | the top-level `model`: the list's model in the account's own name; `model_reasoning_effort` and `plan_mode_reasoning_effort`: the first account's, less a level the account's catalog (its `model_catalog_json`, Codex's own for a sign-in) does not list for that model, absent when none is left | the person's own, which come back with a `use` of an account without a model of its own; the account's `model_provider` and `model_catalog_json`, which stay its own |
 
 A model or an effort picked while such a key is in use, as Codex's `/model` writes them, stays with the key. The
 switch says it owns `model` per key with the capability `owns-models`, and the rest of this part with `set`,

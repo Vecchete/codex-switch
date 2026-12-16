@@ -205,11 +205,13 @@ A group is a list, and its first account gives the model it runs: a gateway key'
 set Codex on (`model` in `config.toml`), else Codex's own default on a sign-in, the first of the catalog Codex keeps
 in `models_cache.json`. Rotation keeps that model. It uses the first account, in your order (`order NAME...`) or by
 kind, that serves the model at the same version and has room, and writes the model there under that account's own
-name: `gpt-6.2-sol` on a sign-in, `openai/gpt-6.2-sol` behind a gateway. The account's own model plays no part. An
-account that serves another model, or another version, is never chosen, and when none that serves it has room,
-rotation stays and says which model nothing serves; `list --json` gives it as the group's `waiting`. In your order,
-once an earlier account has room again, rotation goes back to it; by kind, the account in use stays while it has
-room, ahead of the others of its kind.
+name: `gpt-6.2-sol` on a sign-in, `openai/gpt-6.2-sol` behind a gateway. The account's own model plays no part, nor
+do its efforts: the first account's go with the model, a key's own or else yours, less a level the catalog of the
+account Codex moves to does not list for that model, and with none left Codex runs its own effort for it. That
+account's provider and catalog stay its own. An account that serves another model, or another version, is never
+chosen, and when none that serves it has room, rotation stays and says which model nothing serves; `list --json`
+gives it as the group's `waiting`. In your order, once an earlier account has room again, rotation goes back to it;
+by kind, the account in use stays while it has room, ahead of the others of its kind.
 
 `auto on` moves Codex at once to that account, on that model. So does a new first account in your order, or a new
 model of it, while rotation is on. A switch you make by hand turns rotation off in that group and says so: Codex
