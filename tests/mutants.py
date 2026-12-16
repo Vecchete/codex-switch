@@ -112,7 +112,7 @@ MUTANTS = [
      "    return [slug for _priority, _index, slug in listed] or None", "test_switch.CodexCatalog"),
     ("own-model-written", "codex_switch/models.py",
      "    if name == model and (source == \"own\" or (source == \"none\" and not default_of(account))):\n"
-     "        return \"\"", "    if False:\n        return \"\"", "test_switch.CodexCatalog"),
+     "        return \"\"", "    if False:\n        return \"\"", "test_switch.CodexCatalog test_model_sets"),
     ("list-model-not-the-first-key", "codex_switch/models.py",
      "    first = default_of(accounts[0])\n", "    first = None\n", "test_switch.ModelSets"),
     ("rotation-without-room", "codex_switch/models.py",
