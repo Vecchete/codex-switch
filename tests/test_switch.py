@@ -1038,6 +1038,23 @@ class Efforts(Rig):
                                       "model_catalog_json": self.catalogs["narrow"]},
                          "by hand, the key's own model and efforts")
 
+    def test_a_key_without_a_catalog_takes_the_levels_of_codex_catalog(self):
+        (self.codex_home / "models_cache.json").write_text(json.dumps({"models": [
+            {"slug": "gpt-6.1-terra", "priority": 1, "visibility": "list",
+             "supported_reasoning_levels": [{"effort": level} for level in ("low", "medium", "high")]}]}))
+        self.add_key("1", TERRA, ("xhigh", "high"), "wide")
+        self.add_key("2", SOL, ("medium", "minimal"))
+        self.call("group", "use", "proxy")
+        self.call("auto", "on", "--now")
+        self.spend("1")
+        self.assertTrue(self.call("watch", env=self.later(70))["changed"])
+        self.assertEqual(self.top(), {"model": TERRA, "model_provider": "llm", "plan_mode_reasoning_effort": "high"},
+                         "Codex's catalog, which knows Terra by another name, lists no xhigh for it")
+        self.call("set", "team1", "--field", f"default_model={HYDROGEN}")
+        self.assertEqual(self.top(), {"model": HYDROGEN, "model_provider": "llm", "model_reasoning_effort": "xhigh",
+                                      "plan_mode_reasoning_effort": "high"},
+                         "a model Codex's catalog does not know keeps every level")
+
     def test_a_sign_in_first_lends_the_persons_own_efforts(self):
         self.config.write_text('model_reasoning_effort = "xhigh"\nplan_mode_reasoning_effort = "high"\n\n'
                                + MODEL_SETS_CONFIG.format(self.vendor.url))

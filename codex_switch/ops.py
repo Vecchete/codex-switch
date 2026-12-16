@@ -160,9 +160,7 @@ def rotation_write(reading: models.Reading, accounts: list[dict[str, Any]], stat
     lent = {key: live.config_of(first).get(key) for key in models.EFFORTS} if first.get("kind") == "gateway-key" \
         else own
     name = model if isinstance(model, str) else (live.own_model(state) or reading.model)
-    catalog = live.config_of(target).get("model_catalog_json") if target.get("kind") == "gateway-key" \
-        else files.codex_home() / models.CATALOG
-    allowed = models.levels(catalog, name)
+    allowed = models.levels(models.catalog_of(target), name)
     efforts = {key: value if value and (allowed is None or value in allowed) else None for key, value in lent.items()}
     if target.get("kind") != "gateway-key" and efforts == own:
         return model, None

@@ -178,6 +178,10 @@ MUTANTS = [
     ("unlisted-level-kept", "codex_switch/ops.py",
      "    efforts = {key: value if value and (allowed is None or value in allowed) else None for key, value in",
      "    efforts = {key: value if value else None for key, value in", "test_switch.Efforts"),
+    ("key-without-a-catalog-keeps-every-level", "codex_switch/ops.py",
+     "    allowed = models.levels(models.catalog_of(target), name)\n",
+     "    allowed = models.levels(live.config_of(target).get(\"model_catalog_json\") if target.get(\"kind\") == "
+     "\"gateway-key\" else files.codex_home() / models.CATALOG, name)\n", "test_switch.Efforts"),
     ("rotation-takes-the-key-efforts", "codex_switch/live.py",
      "    if efforts is not None:\n        wanted.update(efforts)", "    if False:\n        wanted.update(efforts)",
      "test_switch.Efforts"),
