@@ -463,29 +463,18 @@ class Carried(Rig):
         self.assertEqual(self.config.read_text(), self.original)
         self.assertEqual(self.live()["tokens"]["account_id"], "acct-ana")
 
-    def test_rotation_reaches_a_key_that_serves_the_list_model_whole_on_that_model(self):
+    def test_rotation_reaches_a_key_whatever_it_serves_whole_on_its_own_values(self):
         self.add_key()
-        self.call("set", "llm", "--field", 'models=["gateway-model", "gpt-5.5"]')
+        self.assertEqual(self.accounts()["llm"]["models"], ["gateway-model"], "a key without models serves its own")
         self.vendor.windows("access-ana-1", 10, 20)
         self.call("auto", "on")
         self.vendor.windows("access-ana-1", 100, 40)
         self.assertTrue(self.call("watch", env=self.later())["changed"])
-        self.assertEqual(self.top(), {"model_provider": "llm", "model": "gpt-5.5", "model_reasoning_effort": "high",
-                                      "model_catalog_json": str(self.catalog)},
-                         "its provider and catalog, the list's model and the efforts the person set it on")
-        self.call("use", "ana")
-        self.assertEqual(self.config.read_text(), self.original)
-
-    def test_rotation_never_reaches_a_key_that_serves_another_model(self):
-        self.add_key()
-        self.vendor.windows("access-ana-1", 10, 20)
-        self.call("auto", "on")
-        self.vendor.windows("access-ana-1", 100, 40)
-        answer = self.call("watch", env=self.later())
-        self.assertFalse(answer["changed"])
-        self.assertEqual(answer["message"], "No account of group own that serves gpt-5.5 has room now.")
-        self.assertEqual(self.config.read_text(), self.original)
-        self.assertEqual(self.call("group")["groups"][0]["waiting"], "gpt-5.5")
+        self.assertEqual(self.top(), self.carried(), "its provider, model, efforts and catalog, as a switch by hand")
+        self.assertIsNone(self.call("group")["groups"][0]["waiting"])
+        self.vendor.windows("access-ana-1", 10, 40)
+        self.assertTrue(self.call("watch", env=self.later(80))["changed"])
+        self.assertEqual(self.config.read_text(), self.original, "back on the sign-in: the person's values")
 
     def test_a_model_picked_on_the_key_stays_with_it(self):
         self.add_key("--switch")
@@ -729,8 +718,10 @@ EVERY = [SOL, TERRA, LUNA, HYDROGEN]
 
 
 class ModelSets(Rig):
-    """A group is a list: its first account gives the model it runs, rotation keeps that model and moves only to an
-    account that serves it, a switch by hand starts the account's own and turns rotation off."""
+    """A group is a list: rotation uses its first account with room, whatever models it serves, and starts that
+    account's own model there, as a switch by hand to it does (dev-ai's model sets, R8'). A switch by hand turns
+    rotation off. The model a key gives is the default of new sessions: one set while the key is in use applies at
+    once, and moves nothing else."""
 
     def setUp(self):
         super().setUp()
@@ -760,31 +751,34 @@ class ModelSets(Rig):
     def in_use(self) -> str:
         return {ident: name for name, ident in self.ids().items()}[self.call("list")["active"]]
 
-    def test_list_gives_the_list_model_and_the_accounts_that_serve_it(self):
-        group, ids, listed = self.group(), self.ids(), self.accounts()
-        self.assertEqual((group["model"], group["model_resolved"], group["waiting"]), (TERRA, TERRA, None))
-        self.assertEqual(group["serving"], [ids["team1"], ids["team2"]], "team3 may not use Terra")
+    def test_list_gives_no_model_of_a_list_and_waits_for_nothing(self):
+        group, listed = self.group(), self.accounts()
+        self.assertFalse({"model", "model_resolved", "serving"} & set(group), group)
+        self.assertIsNone(group["waiting"])
         self.assertEqual((listed["team3"]["default_model"], listed["team3"]["models"]), (SOL, [SOL, LUNA]))
         self.assertEqual((self.in_use(), self.model()), ("team1", TERRA), "a group used: its first key on its model")
         capabilities = set(self.call("protocol")["capabilities"])
-        self.assertTrue({"set", "model-set", "owns-models", "auto-now", "dry-run"} <= capabilities, capabilities)
+        self.assertTrue({"set", "session-models", "owns-models", "auto-now", "dry-run"} <= capabilities, capabilities)
+        self.assertNotIn("model-set", capabilities)
 
-    def test_rotation_keeps_the_list_model_in_the_name_of_each_key(self):
+    def test_rotation_starts_the_own_model_of_the_next_key(self):
         self.call("auto", "on", "--now")
         self.spend("1")
         answer = self.call("watch", env=self.later(70))
         self.assertTrue(answer["changed"], answer)
-        self.assertEqual((self.in_use(), self.model()), ("team2", TERRA), "Terra on team2, never its own Hydrogen")
+        self.assertEqual((self.in_use(), self.model()), ("team2", HYDROGEN), "team2's own model, not Terra")
 
-    def test_rotation_waits_when_nothing_that_serves_the_list_model_has_room(self):
+    def test_rotation_goes_to_the_next_key_with_room_whatever_it_serves_and_waits_when_none_has(self):
         self.call("auto", "on", "--now")
         self.spend("1")
         self.spend("2")
-        answer = self.call("watch", env=self.later(70))
+        self.assertTrue(self.call("watch", env=self.later(70))["changed"])
+        self.assertEqual((self.in_use(), self.model(), self.group()["waiting"]), ("team3", SOL, None))
+        self.spend("3")
+        answer = self.call("watch", env=self.later(140))
         self.assertFalse(answer["changed"])
-        self.assertEqual(answer["message"], f"No account of group proxy that serves {TERRA} has room now.")
-        self.assertEqual((self.in_use(), self.model(), self.group()["waiting"]), ("team1", TERRA, TERRA),
-                         "team3 has room but may not use Terra")
+        self.assertEqual(answer["message"], "No account of group proxy has room now.")
+        self.assertEqual((self.in_use(), self.model(), self.group()["waiting"]), ("team3", SOL, ""))
         self.call("use", "team3")
         self.assertIsNone(self.group()["waiting"], "rotation off waits for nothing")
 
@@ -794,7 +788,7 @@ class ModelSets(Rig):
         self.assertIn("Rotation is off now in group proxy, since you chose team3 yourself.", answer["notes"])
         self.assertEqual((self.in_use(), self.model(), self.group()["auto"]), ("team3", SOL, False))
 
-    def test_rotation_turned_on_goes_at_once_to_the_list_model_also_where_codex_stays(self):
+    def test_rotation_turned_on_goes_at_once_to_the_first_with_room_and_nowhere_else(self):
         self.call("use", "team3")
         self.assertTrue(self.call("auto", "on", "--now")["changed"])
         self.assertEqual((self.in_use(), self.model()), ("team1", TERRA))
@@ -803,29 +797,29 @@ class ModelSets(Rig):
         self.spend("1")
         self.call("list", "--refresh", env=self.later(70))
         self.assertTrue(self.call("auto", "on", "--now")["changed"])
-        self.assertEqual((self.in_use(), self.model()), ("team2", TERRA), "team1 has no room: team2, on Terra")
+        self.assertEqual((self.in_use(), self.model()), ("team2", HYDROGEN), "where Codex stays nothing changes")
         self.assertEqual(self.call("auto", "on", status=0)["changed"], False)
         self.assertEqual(self.call("auto", "off", "--now", status=2)["error"]["code"], "usage")
 
-    def test_a_new_first_key_brings_its_model_with_rotation_on_alone(self):
-        ids = self.ids()
+    def test_a_new_first_key_takes_codex_at_once_with_rotation_on_alone(self):
         self.call("order", "--group", "proxy", "team3")
         self.assertEqual((self.in_use(), self.model()), ("team1", TERRA), "rotation off: nothing moves")
         self.call("order", "--group", "proxy", "team1")
         self.call("auto", "on", "--now")
+        self.call("order", "--group", "proxy", "team2")
+        self.assertEqual((self.in_use(), self.model()), ("team2", HYDROGEN))
         self.call("order", "--group", "proxy", "team3")
         self.assertEqual((self.in_use(), self.model()), ("team3", SOL))
-        self.assertEqual(self.group()["serving"], [ids["team3"], ids["team1"], ids["team2"]])
 
-    def test_a_new_model_of_the_first_key_applies_at_once_with_rotation_on(self):
+    def test_a_new_model_of_the_key_in_use_applies_at_once_and_another_key_waits_for_its_use(self):
         self.call("auto", "on", "--now")
         self.call("set", "team1", "--field", f"default_model={LUNA}")
-        self.assertEqual((self.in_use(), self.model(), self.group()["model"]), ("team1", LUNA, LUNA))
+        self.assertEqual((self.in_use(), self.model()), ("team1", LUNA))
         self.spend("1")
         self.call("watch", env=self.later(70))
-        self.assertEqual((self.in_use(), self.model()), ("team2", LUNA))
+        self.assertEqual((self.in_use(), self.model()), ("team2", HYDROGEN))
         self.call("set", "team1", "--field", f"default_model={SOL}")
-        self.assertEqual((self.in_use(), self.model()), ("team2", SOL), "the list's new model, where Codex runs")
+        self.assertEqual((self.in_use(), self.model()), ("team2", HYDROGEN), "another key's model counts at its use")
 
     def test_a_new_model_of_the_key_used_by_hand_applies_at_once(self):
         self.call("use", "team3")
@@ -835,33 +829,54 @@ class ModelSets(Rig):
         self.assertIsNone(self.model(), "its own model taken away: the person's, none here")
         self.assertIsNone(self.accounts()["team3"]["default_model"])
 
-    def test_a_new_model_of_a_key_rotation_runs_counts_at_its_next_use(self):
+    def test_a_new_model_of_the_key_rotation_runs_applies_at_once_too(self):
         self.call("auto", "on", "--now")
         self.spend("1")
         self.call("watch", env=self.later(70))
         self.call("set", "team2", "--field", f"default_model={LUNA}")
-        self.assertEqual((self.in_use(), self.model()), ("team2", TERRA))
-        self.call("use", "team2")
-        self.assertEqual(self.model(), LUNA)
+        self.assertEqual((self.in_use(), self.model()), ("team2", LUNA))
+        self.call("set", "team2", "--field", f"models={json.dumps([LUNA, HYDROGEN])}")
+        self.assertEqual((self.in_use(), self.model()), ("team2", LUNA), "the models it serves change no model")
 
-    def test_a_new_secret_of_the_key_in_use_keeps_the_model_rotation_runs(self):
+    def test_a_new_secret_of_the_key_in_use_keeps_the_model_codex_runs(self):
         self.call("auto", "on", "--now")
         self.spend("1")
         self.call("watch", env=self.later(70))
         self.vendor.budgets[team("5")] = {"spend": 1.0, "max_budget": 50}
         self.call("renew", "team2", stdin=team("5") + "\n")
-        self.assertEqual((self.in_use(), self.model()), ("team2", TERRA), "the new key alone")
+        self.assertEqual((self.in_use(), self.model()), ("team2", HYDROGEN), "the new key alone")
         self.assertEqual(self.live(), api_key(team("5")))
 
-    def test_a_model_picked_on_a_key_becomes_its_own_and_one_written_here_does_not(self):
+    def test_a_model_picked_on_a_key_becomes_its_own(self):
         self.call("auto", "on", "--now")
         self.spend("1")
         self.call("watch", env=self.later(70))
         self.call("list")
-        self.assertEqual(self.kept("team2")["config"]["model"], HYDROGEN, "rotation's Terra is no pick")
-        self.config.write_text(self.config.read_text().replace(f'"{TERRA}"', f'"{LUNA}"'))
+        self.assertEqual(self.kept("team2")["config"]["model"], HYDROGEN)
+        self.config.write_text(self.config.read_text().replace(f'"{HYDROGEN}"', f'"{TERRA}"'))
         self.call("list")
-        self.assertEqual(self.kept("team2")["config"]["model"], LUNA, "the person's pick is team2's own now")
+        self.assertEqual(self.kept("team2")["config"]["model"], TERRA,
+                         "the person's pick is team2's own now, though Codex ran Terra on team1 before")
+
+    def test_what_an_earlier_rotation_wrote_is_no_pick_and_a_new_secret_keeps_it(self):
+        self.call("auto", "on", "--now")
+        self.spend("1")
+        self.call("watch", env=self.later(70))
+        # An earlier codex-switch wrote its list's model on team2, another than team2's own.
+        self.config.write_text(self.config.read_text().replace(f'"{HYDROGEN}"', f'"{TERRA}"'))
+        state = json.loads((self.store / "state.json").read_text())
+        state["model_written"] = TERRA
+        (self.store / "state.json").write_text(json.dumps(state))
+        self.call("list")
+        self.assertEqual(self.kept("team2")["config"]["model"], HYDROGEN, "that rotation's Terra is no pick")
+        self.vendor.budgets[team("5")] = {"spend": 1.0, "max_budget": 50}
+        self.call("renew", "team2", stdin=team("5") + "\n")
+        self.assertEqual(self.model(), TERRA, "a new secret changes nothing else")
+        self.call("use", "team2")
+        self.assertEqual(self.model(), HYDROGEN, "a switch: team2's own")
+        self.config.write_text(self.config.read_text().replace(f'"{HYDROGEN}"', f'"{TERRA}"'))
+        self.call("list")
+        self.assertEqual(self.kept("team2")["config"]["model"], TERRA, "Terra picked now is a pick")
 
     def test_set_changes_a_key_model_fields_alone(self):
         for field in ("base_url=https://elsewhere.example.com", "provider=other", "models=not-json", "models=[1]",
@@ -907,7 +922,8 @@ class ModelSets(Rig):
 
 
 class CodexCatalog(Rig):
-    """A sign-in serves OpenAI's models by Codex's own catalog, whose first model is Codex's own default."""
+    """A sign-in runs the person's own model, else Codex's own default, the first model of Codex's catalog; rotation
+    starts it there as a switch by hand does."""
 
     def setUp(self):
         super().setUp()
@@ -929,81 +945,98 @@ class CodexCatalog(Rig):
         found = re.search(r'^model = "([^"]*)"$', self.config.read_text().split("\n[", 1)[0], re.M)
         return found.group(1) if found else None
 
-    def test_codex_own_default_leads_a_list_of_a_sign_in_and_rotation_keeps_it(self):
-        group = self.call("group")["groups"][0]
-        ids = {name: account["id"] for name, account in self.accounts().items()}
-        self.assertEqual((group["model"], group["model_resolved"]), ("gpt-6.2-sol", "gpt-6.2-sol"))
-        self.assertEqual(group["serving"], [ids["ana"], ids["team1"]])
+    def test_codex_own_default_is_the_first_model_its_catalog_lists(self):
+        self.call("set", "team1", "--field", f"default_model={SOL}")
+        self.assertEqual(self.call("use", "team1")["message"], "Codex uses team1 from its next session.",
+                         "Sol, listed first by priority, hidden models left out: Codex ran it on the sign-in already")
+
+    def test_rotation_starts_the_own_model_of_each_account(self):
         self.assertEqual(self.accounts()["ana"]["models"], ["openai"])
         self.call("auto", "on", "--now")
+        self.assertIsNone(self.model(), "on the sign-in, Codex's own default, nothing written")
         self.vendor.windows("access-ana-1", 100, 40)
         self.assertTrue(self.call("watch", env=self.later())["changed"])
-        self.assertEqual(self.model(), SOL, "Codex's default in the key's own name")
+        self.assertEqual(self.model(), TERRA, "the key's own model")
         self.vendor.windows("access-ana-1", 10, 40)
         self.assertTrue(self.call("watch", env=self.later(80))["changed"])
         self.assertIsNone(self.model(), "back on the sign-in: Codex's own default, nothing written")
 
-    def test_a_sign_in_again_keeps_the_model_rotation_runs(self):
+    def test_a_sign_in_again_keeps_the_model_codex_runs(self):
+        self.config.write_text('model = "gpt-6.1-terra"\n' + self.config.read_text())
+        self.call("list")
+        self.call("use", "team1")
         self.call("order", "team1", "ana")
         self.call("auto", "on", "--now")
         self.vendor.budgets[team("1")] = {"spend": 60.0, "max_budget": 50}
         self.assertTrue(self.call("watch", env=self.later(70))["changed"])
+        self.assertEqual(self.model(), "gpt-6.1-terra", "the person's own model on their sign-in")
         flow = self.call("login", "start", "--renew", "ana")["flow"]
         self.wait_for(lambda: self.call("login", "state", flow["id"])["flow"]["state"] == "device-code")
         (self.fake / "approve").write_text("ana@example.com")
         self.wait_for(lambda: self.call("login", "state", flow["id"])["flow"]["state"] == "done")
         self.assertEqual(self.model(), "gpt-6.1-terra")
 
-    def test_a_sign_in_takes_a_key_model_in_its_own_name_and_keeps_a_pick_as_the_persons(self):
+    def test_what_an_earlier_rotation_wrote_on_a_sign_in_stays_till_a_switch_and_a_pick_is_the_persons(self):
+        # An earlier codex-switch wrote its list's model on the sign-in, the person's none kept aside.
+        self.config.write_text('model = "gpt-6.2-sol"\n' + self.config.read_text())
+        state = json.loads((self.store / "state.json").read_text())
+        state.update(config_before={"model": None}, model_written="gpt-6.2-sol")
+        (self.store / "state.json").write_text(json.dumps(state))
+        flow = self.call("login", "start", "--renew", "ana")["flow"]
+        self.wait_for(lambda: self.call("login", "state", flow["id"])["flow"]["state"] == "device-code")
+        (self.fake / "approve").write_text("ana@example.com")
+        self.wait_for(lambda: self.call("login", "state", flow["id"])["flow"]["state"] == "done")
+        self.assertEqual(self.model(), "gpt-6.2-sol", "a sign-in again changes nothing else")
+        self.config.write_text(self.config.read_text().replace('"gpt-6.2-sol"', '"gpt-6.1-terra"'))
+        self.call("list")
+        self.call("use", "team1")
+        self.call("use", "ana")
+        self.assertEqual(self.model(), "gpt-6.1-terra", "the person's pick on the sign-in is their own")
+
+    def test_a_model_picked_on_a_sign_in_is_the_persons_and_rotation_starts_it_there(self):
+        self.call("use", "team1")
         self.call("order", "team1", "ana")
         self.call("auto", "on", "--now")
         self.assertEqual(self.model(), TERRA)
         self.vendor.budgets[team("1")] = {"spend": 60.0, "max_budget": 50}
         self.assertTrue(self.call("watch", env=self.later(70))["changed"])
-        self.assertEqual(self.model(), "gpt-6.1-terra", "Terra under the sign-in's own name")
-        self.config.write_text(self.config.read_text().replace('"gpt-6.1-terra"', '"gpt-6.2-sol"'))
+        self.assertIsNone(self.model())
+        self.config.write_text('model = "gpt-6.2-sol"\n' + self.config.read_text())
         self.call("list")
+        self.vendor.budgets[team("1")] = {"spend": 1.0, "max_budget": 50}
         self.call("use", "team1")
         self.call("use", "ana")
         self.assertEqual(self.model(), "gpt-6.2-sol", "the model picked on the sign-in is the person's own")
-        (self.codex_home / "models_cache.json").unlink()
-        ids = {name: account["id"] for name, account in self.accounts().items()}
-        self.assertEqual(self.call("group")["groups"][0]["serving"], [ids["team1"], ids["ana"]],
-                         "without Codex's catalog a sign-in serves OpenAI's models in their own names")
-        self.call("set", "team1", "--field", f"default_model={HYDROGEN}")
-        self.assertEqual(self.call("group")["groups"][0]["serving"], [ids["team1"]], "and no other vendor's")
+        self.call("list", "--refresh", env=self.later(140))
+        self.call("auto", "on", "--now")
+        self.assertEqual(self.model(), TERRA, "team1 first with room again: its own model")
+        self.vendor.budgets[team("1")] = {"spend": 60.0, "max_budget": 50}
+        self.assertTrue(self.call("watch", env=self.later(210))["changed"])
+        self.assertEqual(self.model(), "gpt-6.2-sol", "and the person's own back on their sign-in")
 
 
 class Efforts(Rig):
-    """A move of rotation writes, with the list's model, the efforts of the list's first account, less a level the
-    catalog of the account it moves to does not list for that model; that account's provider and catalog stay."""
+    """A move of rotation starts the account's own model and efforts, as a switch by hand to it does: a key's, else
+    the person's own. That account's provider and catalog come with it."""
 
     def setUp(self):
         super().setUp()
         self.config = self.codex_home / "config.toml"
         self.config.write_text(MODEL_SETS_CONFIG.format(self.vendor.url))
-        every = ["minimal", "low", "medium", "high", "xhigh"]
-        self.catalogs = {}
-        for name, levels in (("wide", {TERRA: every, SOL: every}),
-                             ("narrow", {TERRA: ["low", "medium", "high"], SOL: ["low", "medium", "high"],
-                                         HYDROGEN: ["low", "medium", "high"]}),
-                             ("bare", {TERRA: []})):
-            path = self.base / f"{name}.json"
-            path.write_text(json.dumps({"models": [{"slug": slug, "supported_reasoning_levels": [
-                {"effort": level} for level in found]} for slug, found in levels.items()]}))
-            self.catalogs[name] = str(path)
+        self.catalog = self.base / "catalog.json"
+        self.catalog.write_text(json.dumps({"models": [{"slug": TERRA}]}))
 
-    def add_key(self, which: str, model: str, efforts: tuple[str, str], catalog: str | None = None,
-                group: str = "proxy", served: list[str] | None = None) -> None:
+    def add_key(self, which: str, model: str, efforts: tuple[str, str], catalog: bool = False,
+                group: str = "proxy") -> None:
         self.vendor.budgets[team(which)] = {"spend": 1.0, "max_budget": 50}
         fields = ["--field", f"base_url={self.vendor.url}/v1", "--field", "provider=llm", "--field", f"model={model}",
                   "--field", f"model_reasoning_effort={efforts[0]}",
                   "--field", f"plan_mode_reasoning_effort={efforts[1]}"]
         if catalog:
-            fields += ["--field", f"model_catalog_json={self.catalogs[catalog]}"]
+            fields += ["--field", f"model_catalog_json={self.catalog}"]
         self.call("add", "--method", "gateway-key", "--name", f"team{which}", "--group", group, *fields,
                   stdin=team(which) + "\n")
-        self.call("set", f"team{which}", "--field", f"models={json.dumps(served or EVERY)}")
+        self.call("set", f"team{which}", "--field", f"models={json.dumps(EVERY)}")
 
     def top(self) -> dict[str, str]:
         return dict(re.findall(r'^(\w+) = "([^"]*)"$', self.config.read_text().split("\n[", 1)[0], re.M))
@@ -1011,68 +1044,49 @@ class Efforts(Rig):
     def spend(self, which: str) -> None:
         self.vendor.budgets[team(which)] = {"spend": 60.0, "max_budget": 50}
 
-    def test_a_move_takes_the_first_key_efforts_less_the_levels_its_target_lists_not(self):
-        self.add_key("1", TERRA, ("xhigh", "high"), "wide")
-        self.add_key("2", HYDROGEN, ("low", "low"), "narrow")
-        self.add_key("3", SOL, ("medium", "minimal"))
+    def test_a_move_starts_the_key_own_model_and_efforts(self):
+        self.add_key("1", TERRA, ("xhigh", "high"), catalog=True)
+        self.add_key("2", HYDROGEN, ("low", "low"))
         self.call("group", "use", "proxy")
         self.call("auto", "on", "--now")
         self.assertEqual(self.top(), {"model": TERRA, "model_provider": "llm", "model_reasoning_effort": "xhigh",
-                                      "plan_mode_reasoning_effort": "high",
-                                      "model_catalog_json": self.catalogs["wide"]})
+                                      "plan_mode_reasoning_effort": "high", "model_catalog_json": str(self.catalog)})
         self.spend("1")
         self.assertTrue(self.call("watch", env=self.later(70))["changed"])
-        self.assertEqual(self.top(), {"model": TERRA, "model_provider": "llm", "plan_mode_reasoning_effort": "high",
-                                      "model_catalog_json": self.catalogs["narrow"]},
-                         "team2's catalog lists no xhigh for Terra: Codex's own effort for it")
-        self.spend("2")
-        self.assertTrue(self.call("watch", env=self.later(140))["changed"])
-        self.assertEqual(self.top(), {"model": TERRA, "model_provider": "llm", "model_reasoning_effort": "xhigh",
-                                      "plan_mode_reasoning_effort": "high"}, "without a catalog nothing is dropped")
-        self.call("set", "team3", "--field", f"model_catalog_json={self.catalogs['bare']}")
-        self.assertEqual(self.top(), {"model": TERRA, "model_provider": "llm",
-                                      "model_catalog_json": self.catalogs["bare"]}, "a model without any level")
-        self.call("use", "team2")
         self.assertEqual(self.top(), {"model": HYDROGEN, "model_provider": "llm", "model_reasoning_effort": "low",
-                                      "plan_mode_reasoning_effort": "low",
-                                      "model_catalog_json": self.catalogs["narrow"]},
-                         "by hand, the key's own model and efforts")
+                                      "plan_mode_reasoning_effort": "low"},
+                         "team2's own model and efforts, and no catalog of team1's")
 
-    def test_a_key_without_a_catalog_takes_the_levels_of_codex_catalog(self):
-        (self.codex_home / "models_cache.json").write_text(json.dumps({"models": [
-            {"slug": "gpt-6.1-terra", "priority": 1, "visibility": "list",
-             "supported_reasoning_levels": [{"effort": level} for level in ("low", "medium", "high")]}]}))
-        self.add_key("1", TERRA, ("xhigh", "high"), "wide")
-        self.add_key("2", SOL, ("medium", "minimal"))
+    def test_efforts_an_earlier_rotation_lent_are_no_pick(self):
+        self.add_key("1", TERRA, ("xhigh", "high"), catalog=True)
+        self.add_key("2", HYDROGEN, ("low", "low"))
         self.call("group", "use", "proxy")
-        self.call("auto", "on", "--now")
-        self.spend("1")
-        self.assertTrue(self.call("watch", env=self.later(70))["changed"])
-        self.assertEqual(self.top(), {"model": TERRA, "model_provider": "llm", "plan_mode_reasoning_effort": "high"},
-                         "Codex's catalog, which knows Terra by another name, lists no xhigh for it")
-        self.call("set", "team1", "--field", f"default_model={HYDROGEN}")
-        self.assertEqual(self.top(), {"model": HYDROGEN, "model_provider": "llm", "model_reasoning_effort": "xhigh",
-                                      "plan_mode_reasoning_effort": "high"},
-                         "a model Codex's catalog does not know keeps every level")
+        self.call("use", "team2")
+        # An earlier codex-switch lent team2 the efforts of its list's first key.
+        self.config.write_text(self.config.read_text().replace('model_reasoning_effort = "low"',
+                                                               'model_reasoning_effort = "xhigh"'))
+        state = json.loads((self.store / "state.json").read_text())
+        state["efforts_written"] = {"model_reasoning_effort": "xhigh", "plan_mode_reasoning_effort": "low"}
+        (self.store / "state.json").write_text(json.dumps(state))
+        self.call("list")
+        self.assertEqual(self.kept("team2")["config"]["model_reasoning_effort"], "low", "the xhigh lent is no pick")
 
-    def test_a_sign_in_first_lends_the_persons_own_efforts(self):
+    def test_a_sign_in_takes_back_the_persons_own_efforts(self):
         self.config.write_text('model_reasoning_effort = "xhigh"\nplan_mode_reasoning_effort = "high"\n\n'
                                + MODEL_SETS_CONFIG.format(self.vendor.url))
-        (self.codex_home / "models_cache.json").write_text(json.dumps({"models": [
-            {"slug": "gpt-6.2-sol", "priority": 1, "visibility": "list"}]}))
         self.set_live(chatgpt("ana@example.com"))
         self.call("list")
-        self.add_key("1", TERRA, ("low", "low"), "narrow", group="own", served=[SOL, TERRA])
+        self.add_key("1", TERRA, ("low", "low"), catalog=True, group="own")
         self.vendor.windows("access-ana-1", 10, 20)
         self.call("auto", "on", "--now")
         self.vendor.windows("access-ana-1", 100, 40)
         self.assertTrue(self.call("watch", env=self.later())["changed"])
-        self.assertEqual(self.top(), {"model": SOL, "model_provider": "llm", "plan_mode_reasoning_effort": "high",
-                                      "model_catalog_json": self.catalogs["narrow"]},
-                         "the person's efforts, less the xhigh team1's catalog lists not for Sol")
+        self.assertEqual(self.top(), {"model": TERRA, "model_provider": "llm", "model_reasoning_effort": "low",
+                                      "plan_mode_reasoning_effort": "low", "model_catalog_json": str(self.catalog)})
         self.vendor.windows("access-ana-1", 10, 40)
         self.assertTrue(self.call("watch", env=self.later(80))["changed"])
-        self.assertEqual(self.top(), {"model_reasoning_effort": "xhigh", "plan_mode_reasoning_effort": "high"})
+        self.assertEqual(self.top(), {"model_reasoning_effort": "xhigh", "plan_mode_reasoning_effort": "high"},
+                         "the person's own efforts, and nothing of team1's")
 
 
 class OwnValues(Rig):
@@ -1137,11 +1151,28 @@ class OwnValues(Rig):
         self.assertNotIn("own_values", json.loads((self.store / "state.json").read_text()),
                          "nothing given is left once it is kept aside")
 
+    def test_values_given_come_back_after_a_switch_to_a_key_that_carries_them(self):
+        self.own(*self.GIVEN)
+        self.call("set", "team1", "--field", f"default_model={TERRA}", "--field", "model_reasoning_effort=medium",
+                  "--field", "plan_mode_reasoning_effort=medium", "--field", f"model_catalog_json={self.catalog}")
+        self.call("use", "team1")
+        self.assertEqual(self.top()["model"], TERRA)
+        self.call("use", "ana")
+        self.assertEqual(self.top(), self.PERSON, "kept aside at that switch, in place of the program's")
+
+    def test_values_given_go_aside_before_codex_leaves_a_key_that_carries_them_unwritten(self):
+        self.own(*self.GIVEN)
+        self.call("set", "team2", "--field", f"default_model={SOL}", "--field", "model_reasoning_effort=medium",
+                  "--field", "plan_mode_reasoning_effort=medium", "--field", f"model_catalog_json={self.catalog}")
+        self.assertEqual(self.top()["model"], SOL, "team2 carries what config.toml holds: nothing to write")
+        self.call("use", "ana")
+        self.assertEqual(self.top(), self.PERSON)
+
     def test_values_given_after_a_write_replace_what_is_kept_aside(self):
-        self.call("auto", "on")
-        self.call("set", "team1", "--field", f"default_model={TERRA}")
+        self.call("set", "team2", "--field", f"default_model={TERRA}", "--field", "model_reasoning_effort=medium",
+                  "--field", "plan_mode_reasoning_effort=medium", "--field", f"model_catalog_json={self.catalog}")
+        self.assertEqual(self.top()["model"], TERRA, "written at once: the program's values kept aside")
         self.assertTrue(self.own(*self.GIVEN)["changed"])
-        self.hand_over(TERRA)
         self.call("use", "ana")
         self.assertEqual(self.top(), self.PERSON)
 
@@ -1233,15 +1264,16 @@ class Words(Rig):
         self.call("use", "team2")
         self.vendor.budgets[team("1")] = {"spend": 60.0, "max_budget": 50}
         self.call("list", "--refresh", env=self.later(70))
-        self.assertEqual(self.said("auto", "on"), "Rotation is on. Codex uses GPT-6.1 Terra from its next session.",
-                         "team1 has no room: Codex stays on team2, on Terra")
+        self.assertEqual(self.said("auto", "on"),
+                         "Rotation is on. Codex uses team3 and GPT-6.2 Sol from its next session.",
+                         "team1 has no room: the next in order, team3, whatever it serves, on its own model")
         self.call("use", "team3")
-        self.vendor.budgets[team("2")] = {"spend": 60.0, "max_budget": 50}
-        self.vendor.budgets[team("4")] = {"spend": 60.0, "max_budget": 50}
+        for which in ("2", "3", "4", "5"):
+            self.vendor.budgets[team(which)] = {"spend": 60.0, "max_budget": 50}
         self.call("list", "--refresh", env=self.later(140))
         answer = self.call("auto", "on")
-        self.assertEqual(answer["message"], "Rotation is on.", "nothing that serves Terra has room")
-        self.assertIn(f"No account of group proxy that serves {TERRA} has room now.", answer["notes"])
+        self.assertEqual(answer["message"], "Rotation is on.", "no account has room")
+        self.assertIn("No account of group proxy has room now.", answer["notes"])
 
     def test_a_key_model_set_says_what_it_starts_or_what_codex_runs(self):
         self.assertEqual(self.said("set", "team3", "--field", f"default_model={TERRA}"), "team3 starts GPT-6.1 Terra.")
@@ -1261,12 +1293,10 @@ class Words(Rig):
         self.vendor.budgets[team("1")] = {"spend": 60.0, "max_budget": 50}
         self.vendor.budgets[team("2")] = {"spend": 60.0, "max_budget": 50}
         self.call("watch", env=self.later(70))
-        self.assertEqual(self.said("set", "team1", "--field", f"default_model={LUNA}"),
-                         "Codex uses team4 and GPT-6 Luna from its next session.", "Luna moves Codex to team4")
-        self.assertEqual(self.said("set", "team4", "--field", f"default_model={HYDROGEN}"),
-                         "team4 starts Gemini 4 Hydrogen.", "rotation keeps Luna there")
-        self.assertEqual(self.said("set", "team1", "--field", f"default_model={HYDROGEN}"),
-                         "Codex uses Gemini 4 Hydrogen from its next session.", "team4 serves Hydrogen too")
+        self.assertEqual(self.said("set", "team1", "--field", f"default_model={LUNA}"), "team1 starts GPT-6 Luna.",
+                         "rotation runs team3 now: nothing moves")
+        self.assertEqual(self.said("set", "team3", "--field", f"default_model={HYDROGEN}"),
+                         "Codex uses Gemini 4 Hydrogen from its next session.", "the key rotation runs")
         self.assertEqual(self.said("set", "team2", "--field", "default_model="), "team2 starts Codex's default model.")
 
     def test_a_key_without_a_model_starts_the_person_own_else_codex_default(self):

@@ -188,10 +188,10 @@ own: `set` refuses them.
 ## Groups
 
 Every account is in one group, `own` unless you say otherwise. One group is active: Codex uses an account of it,
-and rotation moves only within it. `group use G` switches to group G, on its first account that serves its model
-and has room when rotation is on there (see [Rotation](#rotation)), on the account it used last otherwise. A group
-without an account is refused, so Codex is never left on an account of another group. `group move NAME G` moves
-an account; moving the one in use makes its new group the active one.
+and rotation moves only within it. `group use G` switches to group G, on its first account with room when rotation
+is on there (see [Rotation](#rotation)), on the account it used last otherwise, and on that account's own model. A
+group without an account is refused, so Codex is never left on an account of another group. `group move NAME G`
+moves an account; moving the one in use makes its new group the active one.
 
 A key can be in several groups, once in each: add it to each, and each copy has its own place in the order and its
 own limits. A ChatGPT sign-in is kept once, since its tokens change at each renewal.
@@ -202,21 +202,17 @@ own limits. A ChatGPT sign-in is kept once, since its tokens change at each rene
 while its week is not used up, its 5-hour window too unless `auto 5-hour off`, a gateway key is under its budget
 and the increase it may have, and its sign-in did not end.
 
-A group is a list, and its first account gives the model it runs: a gateway key's own model, else the model you
-set Codex on (`model` in `config.toml`), else Codex's own default on a sign-in, the first of the catalog Codex keeps
-in `models_cache.json`. Rotation keeps that model. It uses the first account, in your order (`order NAME...`) or by
-kind, that serves the model at the same version and has room, and writes the model there under that account's own
-name: `gpt-6.2-sol` on a sign-in, `openai/gpt-6.2-sol` behind a gateway. The account's own model plays no part, nor
-do its efforts: the first account's go with the model, a key's own or else yours, less a level the catalog of the
-account Codex moves to does not list for that model, and with none left Codex runs its own effort for it. That
-account's provider and catalog stay its own. An account that serves another model, or another version, is never
-chosen, and when none that serves it has room, rotation stays and says which model nothing serves; `list --json`
-gives it as the group's `waiting`. In your order, once an earlier account has room again, rotation goes back to it;
-by kind, the account in use stays while it has room, ahead of the others of its kind.
+A group is a list. Rotation uses its first account with room, in your order (`order NAME...`) or by kind, whatever
+models it serves, and starts that account's own model there, as a switch by hand does: a gateway key's own model and
+efforts, else the model you set Codex on (`model` in `config.toml`), else Codex's own default, the first of the
+catalog Codex keeps in `models_cache.json`. When no account has room, rotation stays where it is and says so;
+`list --json` gives it as the group's `waiting`. In your order, once an earlier account has room again, rotation goes
+back to it; by kind, the account in use stays while it has room, ahead of the others of its kind.
 
-`auto on` moves Codex at once to that account, on that model. So does a new first account in your order, or a new
-model of it, while rotation is on. A switch you make by hand turns rotation off in that group and says so: Codex
-then runs the account's own model, a key's, else yours, until you turn rotation on again.
+`auto on` moves Codex at once to that account. So does a new order while rotation is on. A new model of the key
+Codex uses applies at once, by hand or by rotation; one of another key, at the next switch to it. A switch you make
+by hand turns rotation off in that group and says so: Codex then runs the account's own model, a key's, else yours,
+until you turn rotation on again.
 
 ## Running Codex sessions
 

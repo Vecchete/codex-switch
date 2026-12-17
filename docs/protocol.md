@@ -114,10 +114,7 @@ gateway serves, say), which a form for a person may leave out.
 | `accounts[].facts[]` | details: `value` text or `at` a moment |
 | `accounts[].models` | what the account serves, always an array: model names, a gateway key's, or the vendor whose models it serves, `openai` for a sign-in, an API key and a gateway key that names no model |
 | `accounts[].default_model` | a gateway key's own model, the one `use` starts; null for none and for any other account |
-| `groups[].model` | the list's model: its first account's own model when it is a gateway key with one, else the person's own `model`, else Codex's own default on a sign-in; null when none is known |
-| `groups[].model_resolved` | what `groups[].model` is exactly on the first account: the same name here |
-| `groups[].serving` | the ids of the accounts that serve that model at that version, in the group's order |
-| `groups[].waiting` | with rotation on and no account that serves the model with room: that model, `""` for a list without one; else null |
+| `groups[].waiting` | `""` while rotation is on and none of the group's accounts has room, Codex then staying where it is; else null |
 | `--refresh` | reads the vendor now, never more often than the switch's own rule |
 
 ## Sign-ins
@@ -138,8 +135,8 @@ One sign-in at a time; each ends after 15 minutes.
 
 ## Groups
 
-An account is in one group; one group is active. `group use G` switches to G: its first account that serves its
-model and has room when rotation is on there, else the account it used last, else its first. An empty group is
+An account is in one group; one group is active. `group use G` switches to G: its first account with room when
+rotation is on there, else the account it used last, else its first, on that account's own model. An empty group is
 refused (`empty`). A `use` of an account of another group makes that group active. A credential found in the AI
 tool's files that no account keeps is kept as a new account of the active group.
 
@@ -151,20 +148,21 @@ that keeps a key in several groups says `copies` among its `capabilities`.
 
 ## Models
 
-A group is a list, and the switch keeps it on one model, `groups[].model`. Two names are one model when they agree
-once the route of a gateway before the last `/`, an `@...` or `:...` after it, a date, a revision `vN` and `[1m]` are
-set aside: `openai/gpt-6.2-sol` is `gpt-6.2-sol`, and no `gpt-6.3-sol`. A gateway key serves its `models`, else its
-own model, and one that names none serves any; a sign-in and an OpenAI API key serve the models of Codex's own
-catalog, `$CODEX_HOME/models_cache.json`, whose first in priority is Codex's own default, else any of OpenAI's.
+A group is a list: its accounts in their order. An account's own model is the one new Codex sessions start on there:
+a gateway key's own `model` (`default_model`), else the person's own `model`, else Codex's own default, the first
+model in priority of Codex's catalog, `$CODEX_HOME/models_cache.json`. Rotation never chooses an account by the models
+it serves, and starts each account's own model, with its own efforts, as a switch by hand does. Two names are one
+model when they agree once the route of a gateway before the last `/`, an `@...` or `:...` after it, a date, a
+revision `vN` and `[1m]` are set aside: `openai/gpt-6.2-sol` is `gpt-6.2-sol`, and no `gpt-6.3-sol`.
 
 | Act | Codex runs |
 |---|---|
-| rotation's watch | the first account in order that serves the list's model and has room, when it is another one than the account in use, on that model in its own name: `gpt-6.2-sol` on a sign-in, `openai/gpt-6.2-sol` behind a gateway, with the efforts of the list's first account (a key's own, else the person's) less a level the catalog of the account it moves to does not list for that model (none left: none, Codex's own effort). Nothing is written where it stays. None with room: it stays, and says `No account of group G that serves M has room now.` |
+| rotation's watch | the first account in order with room, whatever models it serves, when it is another one than the account in use, on that account's own model and efforts. Nothing is written where it stays. None with room: it stays, and says `No account of group G has room now.` |
 | `use ID` | the account, on its own model: a gateway key's, else the person's own. Rotation turns off in its group, and a note says `Rotation is off now in group G, since you chose NAME yourself.` |
-| `auto on` (`--now` is accepted and changes nothing: it always moves at once) | the first account that serves the list's model and has room, on that model, also where Codex stays |
-| `order` with rotation on | the same, for the list's new first account |
-| `set ID --field default_model=M` | with rotation on, the same for the list's model it gives; with rotation off, the key's new model at once when Codex uses it; otherwise nothing until a `use` |
-| `group use G` | with rotation on in G, as `auto on`; else the account G used last, on its own model |
+| `auto on` (`--now` is accepted and changes nothing: it always moves at once) | the first account with room, on its own model; nothing changes where Codex stays |
+| `order` with rotation on | the same, for the group's new order |
+| `set ID --field default_model=M` | the key's new model at once when Codex uses it, by hand or by rotation; otherwise nothing until Codex goes to the key |
+| `group use G` | with rotation on in G, its first account with room; else the account G used last; on that account's own model |
 
 The `message` of these acts is written for a program to show as it is. It names the model only when the act changes
 it, by the name the catalog of the account Codex then uses gives it: its `display_name` in a key's
@@ -174,9 +172,9 @@ default, the first model of Codex's catalog, is `its default model`:
 | Act | `message` |
 |---|---|
 | `use ID` | `Codex uses NAME from its next session.`, or `Codex uses NAME and MODEL from its next session.` when the model changes; `NAME is in use already.` when nothing does |
-| `auto on` | `Rotation is on.`, then what Codex uses from its next session when that changes: `Codex uses NAME from its next session.` as for `use` where it moves, `Codex uses MODEL from its next session.` where it stays. When nothing that serves the list's model has room, a note says so, and `groups[].waiting` |
+| `auto on` | `Rotation is on.`, then, where Codex moves, what it uses from its next session, as for `use`. When no account has room, a note says so, and `groups[].waiting` |
 | `auto off` | `Rotation is off.` |
-| `set ID --field default_model=M`, alone | `NAME starts MODEL.`, MODEL being the model a switch to it by hand starts: M, else the person's own model, else `Codex's default model`; or what Codex uses from its next session when that changes: `Codex uses MODEL from its next session.` on the key in use, and as for `auto on`, without `Rotation is on.`, where rotation moves Codex |
+| `set ID --field default_model=M`, alone | `NAME starts MODEL.`, MODEL being the model a switch to it starts: M, else the person's own model, else `Codex's default model`; or, on the key Codex uses, `Codex uses MODEL from its next session.` when that changes |
 | `set` of the other fields | `NAME is changed.`, or `NAME has those already.` |
 
 A refusal `signed-out` says `NAME's sign-in ended: sign in again.` A person at the terminal reads the command that
@@ -188,11 +186,8 @@ in `add`), `models` (a JSON array of names), `model_reasoning_effort`, `plan_mod
 `invalid`; a model for a key without a provider entry too.
 
 A model the person picks while a key is in use, as Codex's `/model` writes it, becomes the key's own model; one the
-switch wrote itself never does, and neither do the efforts a move of rotation wrote. On a sign-in the pick becomes
-the person's own model, which a `use` of an account without a model of its own puts back. A catalog that does not
-know the model, or gives it no `supported_reasoning_levels`, drops no effort; one that gives it an empty list drops
-them all. A key without a `model_catalog_json` of its own reads the levels in Codex's, which knows a model by the
-same name rule as the display names.
+switch wrote itself never does. On a sign-in the pick becomes the person's own model, which a switch to an account
+without a model of its own puts back.
 
 ## Dry runs
 
@@ -223,11 +218,12 @@ they would give:
 | any | `auth.json` | everything else |
 | a gateway key with a provider entry | that entry's `experimental_bearer_token` line | the entry's other lines, `model_provider`, the model names |
 | a gateway key added with `model` (and `provider`) | also the top-level `model_provider`, `model`, `model_reasoning_effort`, `plan_mode_reasoning_effort` and `model_catalog_json` it was given, while it is in use | their values before, which come back when an account that carries none takes its place |
-| any, at a move of rotation | the top-level `model`: the list's model in the account's own name; `model_reasoning_effort` and `plan_mode_reasoning_effort`: the first account's, less a level the account's catalog (a key's `model_catalog_json`, else Codex's own `models_cache.json`) does not list for that model, absent when none is left | the person's own, which come back with a `use` of an account without a model of its own; the account's `model_provider` and `model_catalog_json`, which stay its own |
 
-A model or an effort picked while such a key is in use, as Codex's `/model` writes them, stays with the key. The
-switch says it owns `model` per key with the capability `owns-models`, and the rest of this part with `set`,
-`model-set`, `auto-now` and `dry-run`.
+A move by rotation writes what a switch by hand to the account writes. A model or an effort picked while such a key
+is in use, as Codex's `/model` writes them, stays with the key. The switch says it owns `model` per key with the
+capability `owns-models`, and the rest of this part with `set`, `session-models`, `auto-now` and `dry-run`:
+`session-models` says rotation goes by room alone and starts each account's own model, and that `list` gives no
+model of a group but `groups[].waiting`.
 
 ### The person's own values, `own`
 

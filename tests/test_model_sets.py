@@ -1,8 +1,10 @@
-"""The cases of model sets that the switches of this family share: tests/fixtures/model_sets/cases.json, the answers of
-the decision function of the program that drives them, each a list as it is, an event and what follows. Each case whose
-"for" names codex-switch runs here on a scratch home of its own: its list as a group of the store, the readings that
-give each account its room, Codex's files as they are, its event through codex-switch's own command, and what follows
-read back with `list --json` and from config.toml. A list of gateway keys alone runs in both groups.
+"""The cases of model sets that the switches of this family share: tests/fixtures/model_sets/cases.json, format 2, from
+dev-ai's commit c5862ac4, the answers of the decision function of the program that drives them, each a list as it is,
+an event and what follows: the account in use, rotation, Codex's model, whether rotation waits, and the order. A move
+writes what a switch by hand to the new account writes. Each case whose "for" names
+codex-switch runs here on a scratch home of its own: its list as a group of the store, the readings that give each
+account its room, Codex's files as they are, its event through codex-switch's own command, and what follows read back
+with `list --json` and from config.toml. A list of gateway keys alone runs in both groups.
 
 The file's own "list", "events" and "expect" entries describe the fields. Here: an entry's room is a reading (a
 sign-in's weekly window used up, a key's budget spent, an OpenAI API key that met its credit), its models a gateway
@@ -235,10 +237,7 @@ class Runner:
         text = (home / ".codex" / "config.toml").read_text().split("\n[", 1)[0]
         model = re.search(r'^model = "([^"]*)"$', text, re.M)
         return {"in_use": name_of.get(listed["active"], listed["active"]), "rotation": found["auto"],
-                "model": model.group(1) if model else None, "list_model": found.get("model"),
-                "resolved": found.get("model_resolved"),
-                "serving": [name_of.get(ident, ident) for ident in found.get("serving") or []],
-                "waiting": found.get("waiting"),
+                "model": model.group(1) if model else None, "waiting": found.get("waiting"),
                 "order": [account["name"] for account in listed["accounts"] if account["group"] == group]}
 
     def run(self, case: dict[str, Any], group: str) -> list[str]:
@@ -281,6 +280,7 @@ class Runner:
 class Cases(unittest.TestCase):
     def test_codex_switch_follows_every_case_of_model_sets(self) -> None:
         data = json.loads(CASES.read_text())
+        self.assertEqual(data.get("format"), 2, f"the cases of {CASES} are of another format")
         chosen = {ident for ident in os.environ.get("CODEX_SWITCH_CASES", "").split(",") if ident}
         cases = [case for case in data["cases"] if "codex-switch" in case["for"]
                  and (not chosen or case["id"] in chosen)]
