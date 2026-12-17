@@ -650,9 +650,8 @@ def set_fields(store: Store, wanted: str, fields: dict[str, str], *, dry_run: bo
     elif gateway:
         changed.pop("config", None)
     if default and not models.takes(changed, default):
-        names = models.models_of(changed)
-        raise Refused("invalid", f"{default} is no model {account['name']} takes"
-                                 + (f": {', '.join(names)}." if names else ", none of a gateway's."))
+        # dev-ai's own words: the page shows this one as it is, and list shows the models in a terminal.
+        raise Refused("invalid", f"{account['name']} has no model {default}.")
     differs = changed != account
     state = store.state()
     group = store.group(state, account["group"])

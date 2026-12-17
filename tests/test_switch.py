@@ -1378,8 +1378,9 @@ class Words(Rig):
         self.assertEqual(self.said("set", "team3", "--field", f"default_model={LUNA}"), "team3 starts GPT-6 Luna.")
         self.assertEqual(self.said("set", "team3", "--field", f"default_model={LUNA}"), "team3 starts GPT-6 Luna.",
                          "the model it has already: still what it starts")
-        self.assertEqual(self.call("set", "team3", "--field", f"default_model={TERRA}", status=1)["error"]["code"],
-                         "invalid", "no model of the key's")
+        refused = self.call("set", "team3", "--field", f"default_model={TERRA}", status=1)["error"]
+        self.assertEqual((refused["code"], refused["message"]), ("invalid", f"team3 has no model {TERRA}."),
+                         "no model of the key's, in dev-ai's own words")
         self.assertEqual(self.said("set", "team1", "--field", f"default_model={SOL}"),
                          "Codex uses GPT-6.2 Sol from its next session.", "Codex uses team1 by hand")
         self.assertEqual(self.said("set", "team3", "--field", f"models={json.dumps([SOL, TERRA])}"),
