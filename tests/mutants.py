@@ -195,6 +195,19 @@ MUTANTS = [
      "test_switch.OwnValues"),
     ("lent-efforts-taken-for-a-pick", "codex_switch/live.py",
      " \\\n                or (isinstance(lent, dict) and value == lent.get(key)):", ":", "test_switch.Efforts"),
+    # A dry run says of each session the model it runs, which Codex keeps at a switch, and whether the account the
+    # switch goes to serves it through the provider the session keeps, or it stops at its next request.
+    ("session-provider-ignored", "codex_switch/models.py", "    if provider and own and provider != own:\n        return False\n",
+     "    if False:\n        return False\n", "test_sessions.Would"),
+    ("session-catalog-ignored", "codex_switch/models.py", "    return names is None or model in names\n",
+     "    return True\n", "test_sessions.Would"),
+    ("session-stops-where-codex-stays", "codex_switch/ops.py",
+     "    stops = switching and target is not None and model is not None \\\n",
+     "    stops = target is not None and model is not None \\\n", "test_sessions.Would"),
+    ("session-model-unread", "codex_switch/sessions.py", "            thread[\"model\"] = body[\"model\"]\n",
+     "            pass\n", "test_sessions.Would"),
+    ("session-to-the-new-default", "codex_switch/ops.py", "    return {\"from\": model, \"to\": None, \"stops\": stops}",
+     "    return {\"from\": model, \"to\": model, \"stops\": stops}", "test_sessions.Would"),
     # The words a program shows as they are: the account where Codex moves, the model where it changes, by the name its
     # catalog gives it, and no command in a refusal, which the terminal gets alone.
     ("account-named-where-codex-stays", "codex_switch/ops.py", "    said = [account[\"name\"]] if moved else []\n",

@@ -96,9 +96,10 @@ def _limited(error: Any) -> bool:
 
 
 def thread_of(path: Path | str) -> dict[str, Any] | None:
-    """What a rollout says of its thread: its id and folder, whether a sub-agent runs it, and its last turn: running,
-    limited (a usage limit, a budget or another account's sign-in stopped it), done or interrupted, with the turn's id
-    and when it stopped. None when it cannot be read."""
+    """What a rollout says of its thread: its id and folder, whether a sub-agent runs it, the model of its last turn and
+    the provider it runs through, which Codex keeps when it resumes it, and its last turn: running, limited (a usage
+    limit, a budget or another account's sign-in stopped it), done or interrupted, with the turn's id and when it
+    stopped. None when it cannot be read."""
     path = Path(path)
     match = ROLLOUT.match(path.name)
     if not match:
@@ -117,8 +118,10 @@ def thread_of(path: Path | str) -> dict[str, Any] | None:
     head = meta.get("payload") if meta.get("type") == "session_meta" else None
     head = head if isinstance(head, dict) else {}
     source = head.get("source")
+    provider = head.get("model_provider")
     thread: dict[str, Any] = {"id": match.group(1), "path": str(path), "cwd": str(head.get("cwd") or ""),
-                              "subagent": source is not None and not isinstance(source, str), "turn": None,
+                              "subagent": source is not None and not isinstance(source, str), "model": None,
+                              "provider": provider if isinstance(provider, str) and provider else None, "turn": None,
                               "turn_id": None, "stopped_at": None, "written_at": written, "whole": start == len(first)}
     lines = tail.split(b"\n")
     if not thread["whole"]:
@@ -130,6 +133,8 @@ def thread_of(path: Path | str) -> dict[str, Any] | None:
         kind = record.get("type")
         if kind == "turn_context" and body.get("cwd"):
             thread["cwd"] = str(body["cwd"])
+        if kind == "turn_context" and isinstance(body.get("model"), str) and body["model"]:
+            thread["model"] = body["model"]
         if kind != "event_msg":
             continue
         event = body.get("type")

@@ -200,7 +200,7 @@ they would give:
  "would": {"account": "9c1e0b7d4e335f2a", "name": "team3", "group": "proxy", "rotation": false,
            "model": "openai/gpt-6.2-sol", "switch": true,
            "sessions": [{"name": "019b2f4e-...", "where": "app-server", "reached": true,
-                         "from": "openai/gpt-6.1-terra", "to": "openai/gpt-6.2-sol"}]}}
+                         "from": "openai/gpt-6.1-terra", "to": null, "stops": true}]}}
 ```
 
 | Field | Meaning |
@@ -209,7 +209,7 @@ they would give:
 | `would.model` | the model Codex would read, `model` of `config.toml`; null for Codex's own default |
 | `would.rotation` | rotation in the group after it |
 | `would.switch` | the login would change |
-| `would.sessions[]` | each Codex session that runs: its thread, `where` (`app-server`, `tmux`, `terminal`, `exec`), whether the switch brings it to the new login (`reached`: never when the login stays, and a session keeps the model it started on until it starts again), and the model before and after |
+| `would.sessions[]` | each Codex session that runs: its thread, `where` (`app-server`, `tmux`, `terminal`, `exec`), whether the switch brings it to the new login (`reached`: never when the login stays), `from` the model it runs, as its last turn has it, null when nothing tells, `to` null: Codex resumes a thread on its own model, reasoning effort and provider, which codex-switch never changes, and `stops`, true where the account the switch goes to does not serve that model through the provider the session keeps (a gateway key: its provider entry and a name it lists; a sign-in or an OpenAI API key: the `openai` provider and a model of Codex's catalog), so the session stops at its next request; false where it goes on, where `from` is null, and when the login stays |
 
 ## What codex-switch owns
 

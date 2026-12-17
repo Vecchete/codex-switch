@@ -268,8 +268,9 @@ journal. codex-switch talks to `auth.openai.com` to renew a sign-in, to `chatgpt
 Every command takes `--json`: one JSON object on standard output, `{"protocol": 1, "ok": true, ...}`, or
 `{"protocol": 1, "ok": false, "error": {"code": ..., "message": ...}}`. Exit status 0 done, 1 refused, 2 a wrong
 call, 75 busy. `codex-switch protocol --json` says what it speaks. Sign-ins for programs are `login start`, then
-`login state FLOW` until it ends. `list --json` gives each group's model and the accounts that serve it, and
-`--dry-run` on `use`, `auto on`, `order` and `set` says what the act would do, the Codex sessions that run included.
+`login state FLOW` until it ends. `list --json` gives whether each group's rotation waits for an account with room,
+and `--dry-run` on `use`, `auto on`, `order` and `set` says what the act would do, the Codex sessions that run
+included: the model each runs, which it keeps, and whether it stops at its next request on the account Codex goes to.
 The message of `use`, of `auto on` and `off` and of a key's new model is written for a program to show as it is: it
 names the model only when the act changes it, by the name its catalog gives it. A refusal's message names no
 command; a person at the terminal reads it with the command. A program that wrote its own model or provider in

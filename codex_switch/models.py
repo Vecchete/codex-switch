@@ -163,6 +163,18 @@ def shown_models(account: dict[str, Any]) -> list[str]:
     return models_of(account) or [VENDOR]
 
 
+def serves(account: dict[str, Any], model: str, provider: str | None) -> bool:
+    """True when a running Codex session goes on on *account*: Codex resumes a thread on its own *model* and through
+    its own *provider* (codex-rs 0.178.0, thread/resume restores both). A gateway key serves it through its provider
+    entry, under a name it lists, any for a key that names none; a sign-in and an OpenAI API key through the openai
+    provider, a model of Codex's catalog, any while that catalog isn't known. A provider not known passes."""
+    own = account.get("provider") if account.get("kind") == GATEWAY else VENDOR
+    if provider and own and provider != own:
+        return False
+    names = models_of(account) if account.get("kind") == GATEWAY else catalog()
+    return names is None or model in names
+
+
 def first_with_room(accounts: list[dict[str, Any]], usable: dict[str, bool]) -> str | None:
     """The account rotation takes: the first in order with room, whatever models it serves (R8'), None when none."""
     return next((account["id"] for account in accounts if usable.get(account["id"])), None)

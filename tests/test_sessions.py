@@ -101,8 +101,9 @@ class SessionsRig(Rig):
     # Codex's rollouts ---------------------------------------------------------------------------------------------
 
     def rollout(self, *, turn: str = "limited", stopped: float | None = None, source: object = "cli",
-                cwd: Path | None = None, home: Path | None = None) -> tuple[str, Path]:
-        """A rollout as Codex writes it, of one turn: stopped by the usage limit, ended well, or still running."""
+                cwd: Path | None = None, home: Path | None = None, model: str | None = "gpt-5.5") -> tuple[str, Path]:
+        """A rollout as Codex writes it, of one turn on *model*: stopped by the usage limit, ended well, or still
+        running."""
         thread = str(uuid.uuid4())
         folder = (home or self.codex_home) / "sessions" / "2026" / "12" / "10"
         folder.mkdir(parents=True, exist_ok=True)
@@ -113,7 +114,8 @@ class SessionsRig(Rig):
             {"timestamp": stamp(when - 60), "type": "session_meta",
              "payload": {"id": thread, "cwd": where, "originator": "codex-tui", "cli_version": "0.175.0",
                          "source": source, "model_provider": "openai"}},
-            {"timestamp": stamp(when - 60), "type": "turn_context", "payload": {"cwd": where, "model": "gpt-5.5"}},
+            {"timestamp": stamp(when - 60), "type": "turn_context",
+             "payload": {"cwd": where, **({"model": model} if model else {})}},
             {"timestamp": stamp(when - 59), "type": "event_msg",
              "payload": {"type": "task_started", "turn_id": "turn-1", "started_at": int(when - 59)}},
         ]
@@ -273,6 +275,47 @@ class SessionsRig(Rig):
             return (self.fake / f"keys-{pid}").read_bytes()
         except FileNotFoundError:
             return b""
+
+
+class Would(SessionsRig):
+    """A dry run says of each session the model it runs, which it keeps through the switch, and whether the account the
+    switch goes to serves that model through the provider the session keeps, or it stops at its next request."""
+
+    def catalog(self, *slugs: str) -> None:
+        (self.codex_home / "models_cache.json").write_text(json.dumps({"models": [
+            {"slug": slug, "priority": index + 1, "visibility": "list"} for index, slug in enumerate(slugs)]}))
+
+    def session(self, thread: str, *args: str) -> dict:
+        return next(entry for entry in self.call(*args, "--dry-run")["would"]["sessions"] if entry["name"] == thread)
+
+    def test_a_session_keeps_its_own_model_where_the_account_serves_it_and_stops_where_not(self):
+        self.catalog("gpt-6.2-sol", "gpt-5.5")
+        thread, path = self.rollout(turn="done")
+        self.on_app_server(path)
+        found = self.session(thread, "use", "bob")
+        self.assertEqual((found["reached"], found["from"], found["to"], found["stops"]), (True, "gpt-5.5", None, False))
+        self.catalog("gpt-6.2-sol")
+        found = self.session(thread, "use", "bob")
+        self.assertEqual((found["from"], found["to"], found["stops"]), ("gpt-5.5", None, True))
+        self.assertFalse(self.session(thread, "auto", "on")["stops"], "where Codex stays, it goes on")
+
+    def test_a_session_stops_on_a_key_of_another_provider_though_the_key_lists_its_model(self):
+        config = self.codex_home / "config.toml"
+        config.write_text(f'[model_providers.llm]\nname = "LLM gateway"\nbase_url = "{self.vendor.url}/v1"\n')
+        self.call("add", "--method", "gateway-key", "--name", "team1", "--field", f"base_url={self.vendor.url}/v1",
+                  "--field", "provider=llm", stdin="team-1-key-0000000\n")
+        self.call("set", "team1", "--field", 'models=["gpt-5.5"]')
+        thread, path = self.rollout(turn="done")
+        self.on_app_server(path)
+        found = self.session(thread, "use", "team1")
+        self.assertEqual((found["from"], found["stops"]), ("gpt-5.5", True), "the thread keeps the provider openai")
+
+    def test_a_session_whose_model_nothing_tells_goes_on(self):
+        self.catalog("gpt-6.2-sol")
+        thread, path = self.rollout(turn="done", model=None)
+        self.on_app_server(path)
+        found = self.session(thread, "use", "bob")
+        self.assertEqual((found["from"], found["to"], found["stops"]), (None, None, False))
 
 
 class Note(SessionsRig):

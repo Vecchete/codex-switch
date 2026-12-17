@@ -300,32 +300,41 @@ def would(store: Store, account: dict[str, Any] | None, model: Any, notes: list[
     current = next((found for found in store.accounts() if found["id"] == live_id(store)), None)
     target = account or current
     switching = target is not None and not _in_use(state, target)
-    before = live.model_now()
-    after = live.planned_model(target, state, model) if target is not None else before
+    after = live.planned_model(target, state, model) if target is not None else live.model_now()
     return {"changed": False, "message": "Nothing changed: --dry-run says what it would do.", "notes": notes,
             "would": {"account": target["id"] if target else None, "name": target["name"] if target else None,
                       "group": group, "rotation": auto, "model": after, "switch": switching,
-                      "sessions": sessions_would(before, after, switching)}}
+                      "sessions": sessions_would(target, switching)}}
 
 
-def sessions_would(before: str | None, after: str | None, switching: bool) -> list[dict[str, Any]]:
+def _session(thread: dict[str, Any], target: dict[str, Any] | None, switching: bool) -> dict[str, Any]:
+    """What a switch to *target* would do to the session of *thread*: the model it runs (from, None when nothing tells),
+    which it keeps, as Codex resumes a thread on its own model (to: None, codex-switch gives it no other name), and
+    whether it stops at its next request, *target* not serving that model through the provider it keeps."""
+    model = thread.get("model")
+    stops = switching and target is not None and model is not None \
+        and not models.serves(target, model, thread.get("provider"))
+    return {"from": model, "to": None, "stops": stops}
+
+
+def sessions_would(target: dict[str, Any] | None, switching: bool) -> list[dict[str, Any]]:
     """The Codex sessions that run, and what an act would do to each: where it runs (app-server: on Codex's
     background app server; tmux, terminal: a session alone; exec: no interactive session), whether codex-switch
-    brings it to the new login (reached), and the model before and after, as Codex reads it from config.toml (None:
-    Codex's own default). A session keeps the model it started on until it starts again: none is reached when the
-    login stays."""
+    brings it to the new login (reached), the model it runs, which it keeps, and whether the account *target* the
+    switch goes to serves it, see _session. None is reached, and none stops, when the login stays."""
     found: list[dict[str, Any]] = []
     try:
         in_tmux = shutil.which("tmux", path=daemon.search_path()) is not None
         remote = sessions.remote_installed()
-        for thread in sorted(sessions.server_threads()):
-            found.append({"name": thread, "where": "app-server", "reached": switching, "from": before, "to": after})
+        for ident, thread in sorted(sessions.server_threads().items()):
+            found.append({"name": ident, "where": "app-server", "reached": switching,
+                          **_session(thread, target, switching)})
         for session in sessions.lone_sessions():
             where = ("tmux" if session["tmux"] else "terminal") if session["interactive"] else "exec"
             thread = session.get("thread") or {}
             found.append({"name": thread.get("id") or f"pid {session['pid']}", "where": where,
-                          "reached": switching and sessions.reachable(session, in_tmux, remote), "from": before,
-                          "to": after})
+                          "reached": switching and sessions.reachable(session, in_tmux, remote),
+                          **_session(thread, target, switching)})
     except OSError:
         pass
     return found
