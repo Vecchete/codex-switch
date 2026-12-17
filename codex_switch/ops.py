@@ -37,9 +37,10 @@ METHODS = [
                  "advanced": True}]},
 ]
 CAPABILITIES = ["groups", "copies", "login", "add", "renew", "usage", "auto", "five-hour", "order", "rename",
-                "refresh", "set", "session-models", "owns-models", "auto-now", "dry-run", "own-values"]
-#: The fields `set` changes, a gateway key's alone: its own model (default_model, which `add` calls model), its
-#: efforts, its catalog, and the models it serves.
+                "refresh", "set", "session-models", "owns-models", "auto-now", "dry-run", "own-values",
+                "account-models"]
+#: The fields `set` changes: an account's own model (default_model, which `add` calls model), on any account; a
+#: gateway key's efforts, catalog and the models it serves too.
 SET_FIELDS = ("default_model", "model", "model_reasoning_effort", "plan_mode_reasoning_effort", "model_catalog_json",
               "models")
 REFRESH_AFTER = 7 * 86400
@@ -116,6 +117,7 @@ def view(store: Store, account: dict[str, Any], reading: dict[str, Any], positio
             facts.append({"label": "Model", "value": live.config_of(account)["model"]})
     facts.append({"label": "Added", "at": account.get("added_at")})
     logo = "gateway" if account.get("kind") == "gateway-key" else "openai"
+    starts = models.starts(account, live.own_model(state))
     return {"id": account["id"], "name": account["name"], "group": account["group"], "kind": account["kind"],
             "position": position, "title": account.get("title") or KIND_LABELS.get(account["kind"], ""),
             "detail": account.get("detail") or "", "logo": logo, "active": is_live,
@@ -124,7 +126,8 @@ def view(store: Store, account: dict[str, Any], reading: dict[str, Any], positio
             "reading": {"at": reading.get("at"), "source": reading.get("source") or "", "error": reading.get("error")},
             "facts": [fact for fact in facts if fact.get("at") or fact.get("value")],
             "removable": not is_live, "renamable": True,
-            "models": models.shown_models(account), "default_model": models.default_of(account)}
+            "models": models.shown_models(account), "default_model": models.default_of(account),
+            **({"starts": starts} if starts else {})}
 
 
 def usable_of(store: Store, name: str, accounts: list[dict[str, Any]] | None = None, *, refresh: bool = False,
@@ -584,11 +587,12 @@ def renew(store: Store, wanted: str, secret: str) -> dict[str, Any]:
 
 
 def set_fields(store: Store, wanted: str, fields: dict[str, str], *, dry_run: bool = False) -> dict[str, Any]:
-    """Changes a gateway key's model fields: its own model (default_model, the one a switch to it starts, by hand or
-    by rotation), its efforts, its catalog and the models it serves (models, a JSON array of names). An empty value
-    takes the field away. The key Codex uses has its new values in config.toml at once, rotation on or off (dev-ai's
-    model sets, D3); another key has them at a switch to it (D4), and nothing moves. A change of the key's own model
-    alone says what Codex uses from its next session, else what the key starts."""
+    """Changes an account's model fields: its own model (default_model, the one a switch to it starts, by hand or by
+    rotation), one of the models it takes, on any account; a gateway key's efforts, catalog and the models it serves
+    too (models, a JSON array of names). An empty value takes the field away. The account Codex uses has its new
+    values in config.toml at once, rotation on or off (dev-ai's model sets, D3), for the sessions that start from
+    then on; another has them at a switch to it (D4), and nothing moves. A change of the own model alone says what
+    Codex uses from its next session, else what the account starts."""
     notes = live.sync(store)
     account = store.get(wanted)
     if not fields:
@@ -596,15 +600,25 @@ def set_fields(store: Store, wanted: str, fields: dict[str, str], *, dry_run: bo
     unknown = [key for key in fields if key not in SET_FIELDS]
     if unknown:
         raise Refused("invalid", f"set changes {', '.join(SET_FIELDS)}, not {unknown[0]}.")
-    if account.get("kind") != "gateway-key":
-        raise Refused("invalid", f"{account['name']} is a {KIND_LABELS.get(account.get('kind'), 'login')}: only a "
-                                 "gateway key keeps a model of its own.")
     given = {("model" if key == "default_model" else key): value.strip() for key, value in fields.items()}
     if "default_model" in fields and "model" in fields and fields["default_model"].strip() != fields["model"].strip():
         raise Refused("invalid", "default_model and model are the same field: give one.")
+    gateway = account.get("kind") == "gateway-key"
+    if not gateway and set(given) != {"model"}:
+        raise Refused("invalid", f"{account['name']} is a {KIND_LABELS.get(account.get('kind'), 'login')}: set "
+                                 "changes its default_model alone.")
+    default = given.get("model")
     changed = json.loads(json.dumps(account))
     config = dict(changed.get("config") or {})
     for key, value in given.items():
+        if not gateway:
+            if value and not _MODEL.match(value):
+                raise Refused("invalid", "A model's name is one word of printable characters.")
+            if value:
+                changed["default_model"] = value
+            else:
+                changed.pop("default_model", None)
+            continue
         if key == "models":
             if not value:
                 changed.pop("models", None)
@@ -628,13 +642,17 @@ def set_fields(store: Store, wanted: str, fields: dict[str, str], *, dry_run: bo
         else:
             config[key] = value
     config.pop("model_provider", None)
-    if config:
+    if gateway and config:
         if not changed.get("provider"):
             raise Refused("invalid", "A model goes with the provider entry that serves it: keep the key again with "
                                      "--field provider=ENTRY.")
         changed["config"] = {"model_provider": changed["provider"], **config}
-    else:
+    elif gateway:
         changed.pop("config", None)
+    if default and not models.takes(changed, default):
+        names = models.models_of(changed)
+        raise Refused("invalid", f"{default} is no model {account['name']} takes"
+                                 + (f": {', '.join(names)}." if names else ", none of a gateway's."))
     differs = changed != account
     state = store.state()
     group = store.group(state, account["group"])

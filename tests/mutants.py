@@ -200,6 +200,20 @@ MUTANTS = [
     ("left-key-token-kept", "codex_switch/live.py",
      "    if leaving is not None:\n        new_text = without_token_of(new_text, leaving)\n",
      "    if False:\n        new_text = without_token_of(new_text, leaving)\n", "test_switch.Keys test_switch.Carried"),
+    # Every account has a model of its own: a sign-in's default is written at each switch to it, set takes only one
+    # of the models the account takes, a pick there becomes its default, and list says what a session starts.
+    ("sign-in-default-not-carried", "codex_switch/live.py",
+     '        return {"model": model} if isinstance(model, str) and model.strip() else {}\n',
+     "        return {}\n", "test_switch.AccountModels"),
+    ("default-outside-models-taken", "codex_switch/ops.py",
+     "    if default and not models.takes(changed, default):\n", "    if False:\n",
+     "test_switch.AccountModels test_switch.Words"),
+    ("sign-in-pick-not-its-default", "codex_switch/live.py",
+     '            if account.get("kind") != "gateway-key" and config_of(account):\n', "            if False:\n",
+     "test_switch.AccountModels"),
+    ("starts-without-the-person-own", "codex_switch/models.py",
+     "    return default_of(account) or own or codex_default(catalog(catalog_of(account)))\n",
+     "    return default_of(account) or codex_default(catalog(catalog_of(account)))\n", "test_switch.AccountModels"),
     # A dry run says of each session the model it runs, which Codex keeps at a switch, and whether the account the
     # switch goes to serves it through the provider the session keeps, or it stops at its next request.
     ("session-provider-ignored", "codex_switch/models.py", "    if provider and own and provider != own:\n        return False\n",

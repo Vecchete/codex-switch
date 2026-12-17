@@ -29,8 +29,8 @@ Commands:
       [--field base_url=URL] [--field provider=ENTRY] [--field model=M] [--switch]
                                   Keep a key, read from standard input
   renew NAME                      Give a key account its new key (standard input)
-  set NAME --field K=V...         A gateway key's model fields: default_model, models
-                                  (a JSON array), the efforts, model_catalog_json
+  set NAME --field K=V...         An account's default_model; a gateway key's models
+                                  (a JSON array), efforts and model_catalog_json too
   own --field K=V...              Your own model_provider, model, efforts and
                                   model_catalog_json, for a program that wrote its own
   delete NAME                     Forget an account here; nothing is revoked

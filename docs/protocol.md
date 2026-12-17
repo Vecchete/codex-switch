@@ -65,7 +65,7 @@ of this family, each for its own AI tool, so a program can show and switch the a
 | `rename ID NEW --json` | no | renamed |
 | `order [--group G] [ID...] [--dry-run] --json`, `order --by-kind [KIND...] --json` | no | the group's order |
 | `auto [on \| off] [--group G] [--now] [--dry-run] --json`, `auto 5-hour [on \| off] [--group G] --json` | no | rotation, the 5-hour limit |
-| `set ID --field K=V... [--dry-run] --json` | no | a gateway key's model fields |
+| `set ID --field K=V... [--dry-run] --json` | no | an account's own model; a gateway key's model fields |
 | `own --field K=V... [--dry-run] --json` | no | the person's own values, see [The person's own values](#the-persons-own-values-own) |
 | `group --json`, `group use G --json`, `group move ID G --json` | no | the groups |
 | `refresh --json` | no | renews the sign-ins that need it |
@@ -96,7 +96,8 @@ gateway serves, say), which a form for a person may leave out.
    "limits": [{"id": "primary", "label": "5-hour limit", "used": 31.0, "resets_at": 1797010000},
               {"id": "secondary", "label": "Weekly limit", "used": 64.5, "resets_at": 1797300000}],
    "budget": null, "reading": {"at": 1796999900, "source": "ChatGPT", "error": null},
-   "facts": [{"label": "Plan until", "at": 1799000000}], "removable": false, "renamable": true}],
+   "facts": [{"label": "Plan until", "at": 1799000000}], "removable": false, "renamable": true,
+   "models": ["gpt-6.2-sol", "gpt-6.1-terra"], "default_model": null, "starts": "gpt-6.2-sol"}],
  "notes": []}
 ```
 
@@ -112,8 +113,9 @@ gateway serves, say), which a form for a person may leave out.
 | `accounts[].limits[]` | each limit, its share used and its reset |
 | `accounts[].budget` | a key's spend, its budget (null: none), its currency and reset. `max` is what it may spend now: a temporary increase its gateway gives counts in it while it lasts, `increase` of it until `increase_ends_at`, else 0 and null |
 | `accounts[].facts[]` | details: `value` text or `at` a moment |
-| `accounts[].models` | what the account serves, always an array: model names, a gateway key's, or the vendor whose models it serves, `openai` for a sign-in, an API key and a gateway key that names no model |
-| `accounts[].default_model` | a gateway key's own model, the one `use` starts; null for none and for any other account |
+| `accounts[].models` | the models the account takes, always an array: a gateway key's names, as `set` gave them, else its own model alone; for a sign-in and an OpenAI API key, Codex's catalog, `$CODEX_HOME/models_cache.json`, in its order; else the vendor whose models it serves, `openai`: for a gateway key that names no model, and for the others while Codex's catalog can't be read |
+| `accounts[].default_model` | the account's own model, the one a session opened while it is in use starts with: a gateway key's `model`, or the one `set` gave a sign-in or an OpenAI API key; null for none |
+| `accounts[].starts` | the model a session opened there starts with: `default_model`, else the person's own model, else Codex's own default, the first model of the catalog Codex reads there; left out where that is unknown |
 | `groups[].waiting` | `""` while rotation is on and none of the group's accounts has room, Codex then staying where it is; else null |
 | `--refresh` | reads the vendor now, never more often than the switch's own rule |
 
@@ -149,19 +151,20 @@ that keeps a key in several groups says `copies` among its `capabilities`.
 ## Models
 
 A group is a list: its accounts in their order. An account's own model is the one new Codex sessions start on there:
-a gateway key's own `model` (`default_model`), else the person's own `model`, else Codex's own default, the first
-model in priority of Codex's catalog, `$CODEX_HOME/models_cache.json`. Rotation never chooses an account by the models
-it serves, and starts each account's own model, with its own efforts, as a switch by hand does. Two names are one
-model when they agree once the route of a gateway before the last `/`, an `@...` or `:...` after it, a date, a
-revision `vN` and `[1m]` are set aside: `openai/gpt-6.2-sol` is `gpt-6.2-sol`, and no `gpt-6.3-sol`.
+its `default_model`, a gateway key's own `model` or the one `set` gave a sign-in or an OpenAI API key, else the
+person's own `model`, else Codex's own default, the first model in priority of Codex's catalog,
+`$CODEX_HOME/models_cache.json`. Rotation never chooses an account by the models it serves, and starts each
+account's own model, with its own efforts, as a switch by hand does. Two names are one model when they agree once
+the route of a gateway before the last `/`, an `@...` or `:...` after it, a date, a revision `vN` and `[1m]` are
+set aside: `openai/gpt-6.2-sol` is `gpt-6.2-sol`, and no `gpt-6.3-sol`.
 
 | Act | Codex runs |
 |---|---|
 | rotation's watch | the first account in order with room, whatever models it serves, when it is another one than the account in use, on that account's own model and efforts. Nothing is written where it stays. None with room: it stays, and says `No account of group G has room now.` |
-| `use ID` | the account, on its own model: a gateway key's, else the person's own. Rotation turns off in its group, and a note says `Rotation is off now in group G, since you chose NAME yourself.` |
+| `use ID` | the account, on its own model: its `default_model`, else the person's own. Rotation turns off in its group, and a note says `Rotation is off now in group G, since you chose NAME yourself.` |
 | `auto on` (`--now` is accepted and changes nothing: it always moves at once) | the first account with room, on its own model; nothing changes where Codex stays |
 | `order` with rotation on | the same, for the group's new order |
-| `set ID --field default_model=M` | the key's new model at once when Codex uses it, by hand or by rotation; otherwise nothing until Codex goes to the key |
+| `set ID --field default_model=M` | the account's new model at once when Codex uses it, by hand or by rotation, for the sessions that start from then on; otherwise nothing until Codex goes to the account. A session that runs keeps its own model |
 | `group use G` | with rotation on in G, its first account with room; else the account G used last; on that account's own model |
 
 The `message` of these acts is written for a program to show as it is. It names the model only when the act changes
@@ -174,20 +177,23 @@ default, the first model of Codex's catalog, is `its default model`:
 | `use ID` | `Codex uses NAME from its next session.`, or `Codex uses NAME and MODEL from its next session.` when the model changes; `NAME is in use already.` when nothing does |
 | `auto on` | `Rotation is on.`, then, where Codex moves, what it uses from its next session, as for `use`. When no account has room, a note says so, and `groups[].waiting` |
 | `auto off` | `Rotation is off.` |
-| `set ID --field default_model=M`, alone | `NAME starts MODEL.`, MODEL being the model a switch to it starts: M, else the person's own model, else `Codex's default model`; or, on the key Codex uses, `Codex uses MODEL from its next session.` when that changes |
+| `set ID --field default_model=M`, alone | `NAME starts MODEL.`, MODEL being the model a switch to it starts: M, else the person's own model, else `Codex's default model`; or, on the account Codex uses, `Codex uses MODEL from its next session.` when that changes |
 | `set` of the other fields | `NAME is changed.`, or `NAME has those already.` |
 
 A refusal `signed-out` says `NAME's sign-in ended: sign in again.` A person at the terminal reads the command that
 signs it in again as well.
 
-`set` changes a gateway key's fields but its secret, its gateway and its provider entry: `default_model` (`model`
-in `add`), `models` (a JSON array of names), `model_reasoning_effort`, `plan_mode_reasoning_effort` and
-`model_catalog_json`. An empty value takes a field away. On any other account, or for another field, it is refused
-`invalid`; a model for a key without a provider entry too.
+`set` changes an account's `default_model` (`model` in `add`), on any account. A model outside the `models` `set`
+gave a gateway key, or outside Codex's catalog for a sign-in or an OpenAI API key, is refused `invalid`; while that
+catalog can't be read, a sign-in or an OpenAI API key takes a name without a gateway's route. A gateway key's other
+fields change too, all but its secret, its gateway and its provider entry: `models` (a JSON array of names),
+`model_reasoning_effort`, `plan_mode_reasoning_effort` and `model_catalog_json`. An empty value takes a field away.
+Another field is refused `invalid`, and so is any field but `default_model` on a sign-in or an OpenAI API key, and a
+model for a key without a provider entry.
 
 A model the person picks while a key is in use, as Codex's `/model` writes it, becomes the key's own model; one the
-switch wrote itself never does. On a sign-in the pick becomes the person's own model, which a switch to an account
-without a model of its own puts back.
+switch wrote itself never does. On a sign-in or an OpenAI API key with a `default_model`, the pick becomes that
+default; on one without, the person's own model, which a switch to an account without a model of its own puts back.
 
 ## Dry runs
 
@@ -218,12 +224,15 @@ they would give:
 | any | `auth.json` | everything else |
 | a gateway key with a provider entry | that entry's `experimental_bearer_token` line, the key's token while it is in use, emptied when Codex leaves the key for an account of another provider entry, a sign-in included, so that a session left on the entry stops at its next request instead of spending the key | the entry's other lines, `model_provider`, the model names |
 | a gateway key added with `model` (and `provider`) | also the top-level `model_provider`, `model`, `model_reasoning_effort`, `plan_mode_reasoning_effort` and `model_catalog_json` it was given, while it is in use | their values before, which come back when an account that carries none takes its place |
+| a sign-in or an OpenAI API key with a `default_model` | also the top-level `model`, that default, while it is in use | its value before, which comes back when an account that carries none takes its place |
 
 A move by rotation writes what a switch by hand to the account writes. A model or an effort picked while such a key
 is in use, as Codex's `/model` writes them, stays with the key. The switch says it owns `model` per key with the
-capability `owns-models`, and the rest of this part with `set`, `session-models`, `auto-now` and `dry-run`:
-`session-models` says rotation goes by room alone and starts each account's own model, and that `list` gives no
-model of a group but `groups[].waiting`.
+capability `owns-models`, and the rest of this part with `set`, `session-models`, `account-models`, `auto-now` and
+`dry-run`: `session-models` says rotation goes by room alone and starts each account's own model, and that `list`
+gives no model of a group but `groups[].waiting`; `account-models` that every account may have a model of its own,
+that `list` gives each its `models`, `default_model` and `starts`, and that `set` takes a `default_model` on a
+sign-in and an OpenAI API key too.
 
 ### The person's own values, `own`
 

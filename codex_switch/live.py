@@ -251,8 +251,12 @@ def sync(store: Store) -> list[str]:
 
 
 def config_of(account: dict[str, Any]) -> dict[str, str]:
-    """What *account* carries of Codex's choice of provider and model: a gateway key's, given when it was added."""
-    config = account.get("config") if account.get("kind") == "gateway-key" else None
+    """What *account* carries of Codex's choice of provider and model: a gateway key's, given when it was added, or the
+    default model set on a sign-in or an OpenAI API key."""
+    if account.get("kind") != "gateway-key":
+        model = account.get("default_model")
+        return {"model": model} if isinstance(model, str) and model.strip() else {}
+    config = account.get("config")
     if not isinstance(config, dict):
         return {}
     return {key: value for key, value in config.items() if key in CARRIED and isinstance(value, str) and value}
@@ -261,9 +265,10 @@ def config_of(account: dict[str, Any]) -> dict[str, str]:
 def _keep_choices(account: dict[str, Any], state: dict[str, Any]) -> tuple[bool, bool]:
     """Keeps what the person picked while *account*, the one codex-switch put, is in use, as config.toml holds it
     now: on a key that carries a model or a provider, the model and the efforts become its own, a pick of the model
-    rotation runs there included; on another account the model becomes the person's own, kept aside while
-    codex-switch's stays written. A model codex-switch wrote itself is no pick. Returns whether *account* changed,
-    and whether *state* did, which the caller saves."""
+    rotation runs there included; on another account with a default model of its own the model becomes that
+    default, and on one without, the person's own, kept aside while codex-switch's stays written. A model
+    codex-switch wrote itself is no pick. Returns whether *account* changed, and whether *state* did, which the
+    caller saves."""
     before = state.get(BEFORE)
     group = state["groups"].get(account["group"]) or {}
     if not isinstance(before, dict) or state["active_group"] != account["group"] \
@@ -276,7 +281,14 @@ def _keep_choices(account: dict[str, Any], state: dict[str, Any]) -> tuple[bool,
     config = account.get("config")
     if not config_of(account) or not isinstance(config, dict):
         if picked and "model" in before:
-            before["model"] = state[WRITTEN] = top_value(text, "model")
+            value = state[WRITTEN] = top_value(text, "model")
+            if account.get("kind") != "gateway-key" and config_of(account):
+                if value:
+                    account["default_model"] = value
+                else:
+                    account.pop("default_model", None)
+                return True, True
+            before["model"] = value
             return False, True
         return False, False
     lent = state.get(EFFORTS_WRITTEN)
@@ -361,6 +373,16 @@ def planned_tops(account: dict[str, Any], state: dict[str, Any], model: Any = KE
     return {key: top_value(text, key) for key in CARRIED}
 
 
+def own_model(state: dict[str, Any]) -> str | None:
+    """The model the person set Codex on: the one kept aside while codex-switch wrote another, else the one a program
+    gave as theirs while config.toml holds what it did then, else Codex's `model` in config.toml now."""
+    before = state.get(BEFORE)
+    if isinstance(before, dict) and "model" in before:
+        return before["model"] or None
+    given = state.get(OWN_VALUES)
+    return _own_or(given if isinstance(given, dict) else None, "model", top_value(config_text(), "model"))
+
+
 def give_own(store: Store, values: dict[str, str | None], *, dry_run: bool = False) \
         -> tuple[bool, dict[str, str | None]]:
     """The person's own *values* of CARRIED keys, None for none, as a program gives them: in place of those kept aside,
@@ -441,7 +463,8 @@ def put(store: Store, account: dict[str, Any], state: dict[str, Any] | None = No
         settled = {key: _own_or(own, key, top_value(text, key)) for key in config_of(current)
                    if key in own and key not in before}
         before = {**before, **settled}
-    old_text = new_text = config_text() if account.get("kind") == "gateway-key" or before or leaving else None
+    old_text = new_text = config_text() if account.get("kind") == "gateway-key" or before or leaving \
+        or config_of(account) else None
     if account.get("kind") == "gateway-key" and account.get("provider"):
         new_text = with_provider_token(old_text, str(account["provider"]), str(auth.get("OPENAI_API_KEY") or ""))
     if leaving is not None:

@@ -82,10 +82,11 @@ def same_model(first: Any, second: Any) -> bool:
 # Codex's own catalog ---------------------------------------------------------------------------------------------
 
 
-def catalog() -> list[str] | None:
+def catalog(path: Any = None) -> list[str] | None:
     """The models Codex offers on its vendor's sign-in, in its order: the ones its picker lists, by priority, as
-    Codex last fetched them into its models_cache.json. None when that file can't be read."""
-    found = files.read_json(files.codex_home() / CATALOG)
+    Codex last fetched them into its models_cache.json, or as the catalog at *path* lists them. None when that file
+    can't be read."""
+    found = files.read_json(Path(path) if path else files.codex_home() / CATALOG)
     models = found.get("models") if isinstance(found, dict) else None
     if not isinstance(models, list):
         return None
@@ -140,17 +141,22 @@ def runs_alike(before: str | None, after: str | None) -> bool:
 
 
 def default_of(account: dict[str, Any]) -> str | None:
-    """A gateway key's own model, the one a switch to it starts: the model it carries."""
-    config = account.get("config") if account.get("kind") == GATEWAY else None
-    model = config.get("model") if isinstance(config, dict) else None
+    """The account's own model, the one a session opened while it is in use starts with: the model a gateway key
+    carries, else the default_model set on a sign-in or an OpenAI API key. None without one."""
+    if account.get("kind") != GATEWAY:
+        model = account.get("default_model")
+    else:
+        config = account.get("config")
+        model = config.get("model") if isinstance(config, dict) else None
     return model if isinstance(model, str) and model.strip() else None
 
 
 def models_of(account: dict[str, Any]) -> list[str] | None:
-    """The names of the models a gateway key serves: as `set` gave them, else its own model alone. None for any other
-    account and for a key that names none."""
+    """The names of the models an account takes: a gateway key's, as `set` gave them, else its own model alone; Codex's
+    catalog for a sign-in or an OpenAI API key. None where they aren't known: a key that names none, a sign-in while
+    Codex's catalog can't be read."""
     if account.get("kind") != GATEWAY:
-        return None
+        return catalog()
     models = account.get("models")
     if not isinstance(models, list):
         own = default_of(account)
@@ -159,8 +165,25 @@ def models_of(account: dict[str, Any]) -> list[str] | None:
 
 
 def shown_models(account: dict[str, Any]) -> list[str]:
-    """accounts[].models of `list --json`: the names a gateway key serves, else the vendor whose models it serves."""
+    """accounts[].models of `list --json`: the names the account takes, else the vendor whose models it serves."""
     return models_of(account) or [VENDOR]
+
+
+def takes(account: dict[str, Any], model: str) -> bool:
+    """True when *model* can be the default of *account*: one of the models it takes, as `set` gave a gateway key
+    them, or as Codex's catalog lists them for a sign-in or an OpenAI API key; while that catalog isn't known, any of
+    OpenAI's own names, none of a gateway's route; any for a key without a list."""
+    if account.get("kind") == GATEWAY:
+        listed = account.get("models")
+        return not isinstance(listed, list) or model in listed
+    names = catalog()
+    return model in names if names is not None else "/" not in model
+
+
+def starts(account: dict[str, Any], own: str | None) -> str | None:
+    """The model a session opened on *account* starts with: its default, else *own*, the person's own model, else
+    Codex's own default, the first model of the catalog Codex reads for it. None where that isn't known."""
+    return default_of(account) or own or codex_default(catalog(catalog_of(account)))
 
 
 def serves(account: dict[str, Any], model: str, provider: str | None) -> bool:

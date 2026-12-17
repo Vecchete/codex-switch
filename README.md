@@ -122,7 +122,7 @@ ChatGPT may ask you to allow device code sign-in for Codex in its security setti
 | `add --method api-key [--name N]` | keep an OpenAI API key, read from standard input |
 | `add --method gateway-key --field base_url=URL [--field provider=ENTRY] [--field model=M]` | keep a gateway key, see [Gateway keys](#gateway-keys) |
 | `renew NAME` | give a key account its new key, from standard input |
-| `set NAME --field K=V...` | a gateway key's model: `default_model`, `models`, see [Gateway keys](#gateway-keys) |
+| `set NAME --field K=V...` | an account's own model, `default_model`; a gateway key's `models` too, see [Gateway keys](#gateway-keys) |
 | `own --field K=V...` | your own `model_provider`, `model`, efforts and `model_catalog_json`, for a program that wrote its own in `config.toml` |
 | `rename NAME NEW`, `delete NAME` | rename, or forget an account here; nothing is revoked |
 | `order NAME...`, `order --by-kind` | the order rotation follows: yours, or sign-ins, gateway keys, then API keys |
@@ -184,8 +184,12 @@ meanwhile stays with the key.
 That model is the key's own, the one a switch to it by hand starts. `set NAME --field default_model=M` changes it
 later, and an empty value takes it away. `set NAME --field models='["M1", "M2"]'` says which models the gateway
 lets the key use, as its `/v1/models` lists them; without it, a key serves its own model alone, and a key that names
-no model serves any. The efforts and the catalog change the same way. A sign-in or an API key keeps no model of its
-own: `set` refuses them.
+no model serves any. The efforts and the catalog change the same way.
+
+A sign-in or an API key gets a model of its own the same way, one of Codex's catalog:
+`set NAME --field default_model=M`. A switch to it, by hand or by rotation, starts that model, and a model you pick
+with `/model` while it is in use becomes it. Without one, a switch to it puts back your own model. Its efforts stay
+yours, and the sessions already running keep the model they run.
 
 ## Groups
 

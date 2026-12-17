@@ -916,7 +916,8 @@ class ModelSets(Rig):
         self.call("add", "--method", "auth-json", "--group", "own", stdin=json.dumps(chatgpt("ana@example.com")) + "\n")
         for field in (f"default_model={SOL}", f"models={json.dumps([SOL])}"):
             answer = self.call("set", "ana", "--field", field, status=1)
-            self.assertEqual(answer["error"]["code"], "invalid", "a sign-in keeps no model of its own")
+            self.assertEqual(answer["error"]["code"], "invalid",
+                             "a sign-in takes a default_model alone, and none of a gateway's")
         self.vendor.budgets[team("4")] = {"spend": 1.0, "max_budget": 50}
         self.call("add", "--method", "gateway-key", "--name", "bare", "--group", "own",
                   "--field", f"base_url={self.vendor.url}/v1", stdin=team("4") + "\n")
@@ -980,7 +981,7 @@ class CodexCatalog(Rig):
                          "Sol, listed first by priority, hidden models left out: Codex ran it on the sign-in already")
 
     def test_rotation_starts_the_own_model_of_each_account(self):
-        self.assertEqual(self.accounts()["ana"]["models"], ["openai"])
+        self.assertEqual(self.accounts()["ana"]["models"], ["gpt-6.2-sol", "gpt-6.1-terra"], "Codex's catalog")
         self.call("auto", "on", "--now")
         self.assertIsNone(self.model(), "on the sign-in, Codex's own default, nothing written")
         self.vendor.windows("access-ana-1", 100, 40)
@@ -1042,6 +1043,75 @@ class CodexCatalog(Rig):
         self.vendor.budgets[team("1")] = {"spend": 60.0, "max_budget": 50}
         self.assertTrue(self.call("watch", env=self.later(210))["changed"])
         self.assertEqual(self.model(), "gpt-6.2-sol", "and the person's own back on their sign-in")
+
+
+class AccountModels(Rig):
+    """Every account has a default model of its own, the one a session opened while it is in use starts with: a key's,
+    or the one set on a sign-in, a model of Codex's catalog. A switch to the account, by hand or by rotation, writes
+    it, else the person's own; running sessions are never moved."""
+
+    def setUp(self):
+        super().setUp()
+        self.config = self.codex_home / "config.toml"
+        self.config.write_text(MODEL_SETS_CONFIG.format(self.vendor.url))
+        (self.codex_home / "models_cache.json").write_text(json.dumps({"models": [
+            {"slug": "gpt-6.2-sol", "priority": 1, "visibility": "list"},
+            {"slug": "gpt-6.1-terra", "priority": 2, "visibility": "list"}]}))
+        self.set_live(chatgpt("ana@example.com"))
+        self.call("list")
+        self.vendor.windows("access-ana-1", 10, 20)
+        self.vendor.budgets[team("1")] = {"spend": 1.0, "max_budget": 50}
+        self.call("add", "--method", "gateway-key", "--name", "team1", "--field", f"base_url={self.vendor.url}/v1",
+                  "--field", "provider=llm", "--field", f"model={TERRA}", stdin=team("1") + "\n")
+        self.call("set", "team1", "--field", f"models={json.dumps([SOL, TERRA])}")
+
+    def model(self) -> str | None:
+        found = re.search(r'^model = "([^"]*)"$', self.config.read_text().split("\n[", 1)[0], re.M)
+        return found.group(1) if found else None
+
+    def test_list_gives_each_account_its_models_its_default_and_what_a_session_starts(self):
+        listed = self.accounts()
+        self.assertEqual((listed["ana"]["models"], listed["ana"]["default_model"], listed["ana"]["starts"]),
+                         (["gpt-6.2-sol", "gpt-6.1-terra"], None, "gpt-6.2-sol"), "Codex's catalog, and its default")
+        self.assertEqual((listed["team1"]["models"], listed["team1"]["default_model"], listed["team1"]["starts"]),
+                         ([SOL, TERRA], TERRA, TERRA))
+        self.assertIn("account-models", self.call("protocol")["capabilities"])
+        self.config.write_text('model = "gpt-6.1-terra"\n' + self.config.read_text())
+        self.assertEqual((self.accounts()["ana"]["starts"], self.accounts()["team1"]["starts"]),
+                         ("gpt-6.1-terra", TERRA), "the person's own model, where the account has none")
+
+    def test_a_default_set_on_a_sign_in_applies_at_once_and_at_each_switch_to_it(self):
+        answer = self.call("set", "ana", "--field", "default_model=gpt-6.1-terra")
+        self.assertEqual((answer["message"], self.model()), ("Codex uses gpt-6.1-terra from its next session.",
+                                                            "gpt-6.1-terra"))
+        self.assertEqual((self.accounts()["ana"]["default_model"], self.accounts()["ana"]["starts"]),
+                         ("gpt-6.1-terra", "gpt-6.1-terra"))
+        self.assertEqual(self.call("set", "ana", "--field", "default_model=gpt-6.9-nova", status=1)["error"]["code"],
+                         "invalid", "a model outside the account's models")
+        self.call("use", "team1")
+        self.assertEqual(self.model(), TERRA)
+        self.call("order", "team1", "ana")
+        self.call("auto", "on", "--now")
+        self.vendor.budgets[team("1")] = {"spend": 60.0, "max_budget": 50}
+        self.assertTrue(self.call("watch", env=self.later(70))["changed"])
+        self.assertEqual(self.model(), "gpt-6.1-terra", "rotation writes the default of the account it goes to")
+        self.call("set", "ana", "--field", "default_model=")
+        self.assertEqual((self.model(), self.accounts()["ana"]["default_model"]), (None, None),
+                         "taken away: the person's own, none here")
+
+    def test_a_pick_on_a_sign_in_with_a_default_becomes_that_default_which_a_new_login_keeps(self):
+        self.call("set", "ana", "--field", "default_model=gpt-6.1-terra")
+        self.config.write_text(self.config.read_text().replace('"gpt-6.1-terra"', '"gpt-6.2-sol"'))
+        self.call("list")
+        self.assertEqual(self.kept("ana")["default_model"], "gpt-6.2-sol", "the person's pick is ana's default now")
+        login = chatgpt("ana@example.com", generation=2)
+        self.set_live(login)
+        self.call("list")
+        self.assertEqual((self.kept("ana")["auth"], self.kept("ana")["default_model"]), (login, "gpt-6.2-sol"),
+                         "the login saved again, its default kept")
+        self.call("use", "team1")
+        self.call("use", "ana")
+        self.assertEqual(self.model(), "gpt-6.2-sol")
 
 
 class Efforts(Rig):
@@ -1305,11 +1375,11 @@ class Words(Rig):
         self.assertIn("No account of group proxy has room now.", answer["notes"])
 
     def test_a_key_model_set_says_what_it_starts_or_what_codex_runs(self):
-        self.assertEqual(self.said("set", "team3", "--field", f"default_model={TERRA}"), "team3 starts GPT-6.1 Terra.")
-        self.assertEqual(self.said("set", "team3", "--field", f"default_model={TERRA}"), "team3 starts GPT-6.1 Terra.",
+        self.assertEqual(self.said("set", "team3", "--field", f"default_model={LUNA}"), "team3 starts GPT-6 Luna.")
+        self.assertEqual(self.said("set", "team3", "--field", f"default_model={LUNA}"), "team3 starts GPT-6 Luna.",
                          "the model it has already: still what it starts")
-        self.assertEqual(self.said("set", "team1", "--field", "default_model=gpt-6.1-terra"),
-                         "team1 starts GPT-6.1 Terra.", "Codex uses team1 by hand, on Terra under another name")
+        self.assertEqual(self.call("set", "team3", "--field", f"default_model={TERRA}", status=1)["error"]["code"],
+                         "invalid", "no model of the key's")
         self.assertEqual(self.said("set", "team1", "--field", f"default_model={SOL}"),
                          "Codex uses GPT-6.2 Sol from its next session.", "Codex uses team1 by hand")
         self.assertEqual(self.said("set", "team3", "--field", f"models={json.dumps([SOL, TERRA])}"),
@@ -1324,8 +1394,8 @@ class Words(Rig):
         self.call("watch", env=self.later(70))
         self.assertEqual(self.said("set", "team1", "--field", f"default_model={LUNA}"), "team1 starts GPT-6 Luna.",
                          "rotation runs team3 now: nothing moves")
-        self.assertEqual(self.said("set", "team3", "--field", f"default_model={HYDROGEN}"),
-                         "Codex uses Gemini 4 Hydrogen from its next session.", "the key rotation runs")
+        self.assertEqual(self.said("set", "team3", "--field", f"default_model={TERRA}"),
+                         "Codex uses GPT-6.1 Terra from its next session.", "the key rotation runs")
         self.assertEqual(self.said("set", "team2", "--field", "default_model="), "team2 starts Codex's default model.")
 
     def test_a_key_without_a_model_starts_the_person_own_else_codex_default(self):
