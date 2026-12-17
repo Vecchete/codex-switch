@@ -195,6 +195,11 @@ MUTANTS = [
      "test_switch.OwnValues"),
     ("lent-efforts-taken-for-a-pick", "codex_switch/live.py",
      " \\\n                or (isinstance(lent, dict) and value == lent.get(key)):", ":", "test_switch.Efforts"),
+    # A key Codex leaves for a sign-in or a key of another provider entry has its entry's token emptied, so that a
+    # session left on the entry stops at its next request instead of spending the key.
+    ("left-key-token-kept", "codex_switch/live.py",
+     "    if leaving is not None:\n        new_text = without_token_of(new_text, leaving)\n",
+     "    if False:\n        new_text = without_token_of(new_text, leaving)\n", "test_switch.Keys test_switch.Carried"),
     # A dry run says of each session the model it runs, which Codex keeps at a switch, and whether the account the
     # switch goes to serves it through the provider the session keeps, or it stops at its next request.
     ("session-provider-ignored", "codex_switch/models.py", "    if provider and own and provider != own:\n        return False\n",

@@ -39,6 +39,14 @@ wire_api = "responses"
 """
 
 
+OTHER_ENTRY = """
+[model_providers.other]
+name = "Other gateway"
+base_url = "{0}/v1"
+wire_api = "responses"
+"""
+
+
 def team(which: str) -> str:
     """A made-up gateway key of team *which*."""
     return f"team-{which}-key-" + "0" * 7
@@ -317,6 +325,25 @@ class Keys(Rig):
         self.call("use", "gateway")
         self.assertEqual(config.read_text(), gateway_config(self.vendor.url, "a"))
 
+    def test_a_key_left_for_a_sign_in_or_a_key_of_another_entry_has_its_token_line_emptied(self):
+        config = self.codex_home / "config.toml"
+        original = gateway_config(self.vendor.url, "a") + OTHER_ENTRY.format(self.vendor.url)
+        config.write_text(original)
+        self.set_live(api_key(team("a")))
+        self.call("list")
+        self.call("add", "--method", "auth-json", stdin=json.dumps(chatgpt("ana@example.com")) + "\n")
+        self.call("use", "ana")
+        self.assertEqual(config.read_text(), original.replace(team("a"), ""),
+                         "a session left on the entry breaks at its next request instead of spending the key")
+        self.call("use", "gateway")
+        self.assertEqual(config.read_text(), original, "its token back with the key")
+        self.vendor.budgets[team("c")] = {"spend": 1.0, "max_budget": 50}
+        self.call("add", "--method", "gateway-key", "--name", "team-c", "--field", f"base_url={self.vendor.url}/v1",
+                  "--field", "provider=other", "--switch", stdin=team("c") + "\n")
+        tokens = dict(re.findall(r'\[model_providers\.(\w+)\][^\[]*?experimental_bearer_token = "([^"]*)"',
+                                 config.read_text()))
+        self.assertEqual(tokens, {"gateway": "", "other": team("c")})
+
     def test_a_gateway_key_for_a_missing_entry_is_refused(self):
         answer = self.call("add", "--method", "gateway-key", "--field", "base_url=https://gw.example.com",
                            "--field", "provider=nowhere", stdin=team("z") + "\n", status=1)
@@ -460,7 +487,7 @@ class Carried(Rig):
         self.assertEqual(self.top(), self.carried())
         self.assertEqual(self.live(), api_key(team("p")))
         self.call("use", "ana")
-        self.assertEqual(self.config.read_text(), self.original)
+        self.assertEqual(self.config.read_text(), self.original.replace(team("p"), ""), "and the key's token too")
         self.assertEqual(self.live()["tokens"]["account_id"], "acct-ana")
 
     def test_rotation_reaches_a_key_whatever_it_serves_whole_on_its_own_values(self):
@@ -474,7 +501,8 @@ class Carried(Rig):
         self.assertIsNone(self.call("group")["groups"][0]["waiting"])
         self.vendor.windows("access-ana-1", 10, 40)
         self.assertTrue(self.call("watch", env=self.later(80))["changed"])
-        self.assertEqual(self.config.read_text(), self.original, "back on the sign-in: the person's values")
+        self.assertEqual(self.config.read_text(), self.original.replace(team("p"), ""),
+                         "back on the sign-in: the person's values, and no token of the key left")
 
     def test_a_model_picked_on_the_key_stays_with_it(self):
         self.add_key("--switch")
@@ -492,7 +520,8 @@ class Carried(Rig):
         self.assertEqual(self.top(), {"model": "gateway-model-2", "model_reasoning_effort": "high",
                                       "model_provider": "llm"})
         self.call("use", "ana")
-        self.assertEqual(self.config.read_text(), self.original.replace(team("p"), team("q")))
+        self.assertEqual(self.config.read_text(), self.original.replace(team("p"), ""),
+                         "one entry for both keys: it had llm-2's token, which goes with it")
 
     def test_a_model_picked_on_a_sign_in_comes_back_to_it(self):
         self.config.write_text(self.original.replace('"gpt-5.5"', '"gpt-5.5-mini"'))

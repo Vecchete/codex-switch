@@ -139,7 +139,9 @@ asks for it, and `printf '%s\n' "$KEY" | codex-switch add --method api-key --nam
 
 - `$CODEX_HOME/auth.json` (`~/.codex/auth.json`) holds the account's login. When it is a symbolic link, the link
   stays and the file it names is written, with its mode, owner and group.
-- For a gateway key with a provider entry, the `experimental_bearer_token` line of that entry in `config.toml`.
+- For a gateway key with a provider entry, the `experimental_bearer_token` line of that entry in `config.toml`: the
+  key's token while it is in use, emptied when Codex leaves it for an account of another entry or a sign-in, so that a
+  session left there stops at its next request instead of spending the key.
   The entry's other lines are yours. `model_provider` and the model names are yours too, unless the key carries
   a model: see [Gateway keys](#gateway-keys).
 - Codex's background app server restarts, when it runs, to take the new login. Rotation's watch waits for the

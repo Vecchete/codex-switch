@@ -405,28 +405,47 @@ def _in_use(store: Store, state: dict[str, Any]) -> dict[str, Any] | None:
     return next((account for account in store.accounts() if account["id"] == ident), None) if ident else None
 
 
+def without_token_of(text: str, account: dict[str, Any]) -> str:
+    """*text* with the `experimental_bearer_token` of the gateway key *account*'s provider entry emptied, where it holds
+    that key: a Codex session left on the entry, which Codex resumes through the provider it started on, stops at its
+    next request instead of spending a key Codex left."""
+    provider = str(account.get("provider") or "")
+    key = str((account.get("auth") or {}).get("OPENAI_API_KEY") or "")
+    if not provider or not key or provider not in providers(text) \
+            or provider_value(text, provider, "experimental_bearer_token") != key:
+        return text
+    return with_provider_token(text, provider, "")
+
+
 def put(store: Store, account: dict[str, Any], state: dict[str, Any] | None = None, *, model: Any = KEEP) -> None:
     """Make Codex use *account*: auth.json, the token of its gateway's provider entry, and the provider, model and
-    efforts it carries, or with SAME the model Codex reads now. Both files or neither: a stop in between waits until
-    both are written, and a failed second write puts the first back. *state* is the caller's copy of the store's
-    state, which it saves after: it learns there what config.toml held before, which is saved before the keys change
-    and forgotten once they hold it again, and the model codex-switch left there."""
+    efforts it carries, or with SAME the model Codex reads now. A gateway key Codex leaves for an account of another
+    provider entry, a sign-in included, has its entry's token emptied. Both files or neither: a stop in between waits
+    until both are written, and a failed second write puts the first back. *state* is the caller's copy of the
+    store's state, which it saves after: it learns there what config.toml held before, which is saved before the keys
+    change and forgotten once they hold it again, and the model codex-switch left there."""
     check_storage()
     auth = auth_of(account)
     state = state if state is not None else store.state()
     before = state.get(BEFORE) if isinstance(state.get(BEFORE), dict) else {}
     given = state.get(OWN_VALUES)
     own: dict[str, Any] = given if isinstance(given, dict) else {}
+    current = _in_use(store, state) or {}
+    entry = account.get("provider") if account.get("kind") == "gateway-key" else None
+    leaving = current if current.get("kind") == "gateway-key" and current.get("provider") \
+        and current.get("provider") != entry else None
     if own:
         # What the account in use carries is codex-switch's in config.toml, though it wrote none of it yet when its
         # values were there already: the person's own a program gave for those keys go aside before anything moves.
         text = config_text()
-        settled = {key: _own_or(own, key, top_value(text, key)) for key in config_of(_in_use(store, state) or {})
+        settled = {key: _own_or(own, key, top_value(text, key)) for key in config_of(current)
                    if key in own and key not in before}
         before = {**before, **settled}
-    old_text = new_text = config_text() if account.get("kind") == "gateway-key" or before else None
+    old_text = new_text = config_text() if account.get("kind") == "gateway-key" or before or leaving else None
     if account.get("kind") == "gateway-key" and account.get("provider"):
         new_text = with_provider_token(old_text, str(account["provider"]), str(auth.get("OPENAI_API_KEY") or ""))
+    if leaving is not None:
+        new_text = without_token_of(new_text, leaving)
     after = before
     if new_text is not None:
         new_text, after = carried(new_text, account, before, model, own)

@@ -216,7 +216,7 @@ they would give:
 | Group | It writes | It leaves alone |
 |---|---|---|
 | any | `auth.json` | everything else |
-| a gateway key with a provider entry | that entry's `experimental_bearer_token` line | the entry's other lines, `model_provider`, the model names |
+| a gateway key with a provider entry | that entry's `experimental_bearer_token` line, the key's token while it is in use, emptied when Codex leaves the key for an account of another provider entry, a sign-in included, so that a session left on the entry stops at its next request instead of spending the key | the entry's other lines, `model_provider`, the model names |
 | a gateway key added with `model` (and `provider`) | also the top-level `model_provider`, `model`, `model_reasoning_effort`, `plan_mode_reasoning_effort` and `model_catalog_json` it was given, while it is in use | their values before, which come back when an account that carries none takes its place |
 
 A move by rotation writes what a switch by hand to the account writes. A model or an effort picked while such a key
